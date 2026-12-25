@@ -117,8 +117,26 @@ let undone w (c : Group.change) =
     Schema.find w.schema c.p <> None
     && not (Hashtbl.mem w.gone c.e && List.mem (kind_of w.schema c.p) (Hashtbl.find_all w.gone c.e))
 
+(* The changes undone in this process since [tidy] last collected. Each leaves garbage, about 1 KB of old nodes that
+   were promoted, which the collector lets reach 1.2 times the live data before a cycle frees it (space_overhead 120):
+   past views of a large database asked one after the other took a server past its memory, though each was closed. *)
+let undone_since = Atomic.make 0
+
+(* the changes undone that are worth a full collection: about 64 MB of garbage *)
+let tidy_after = ref 65_536
+
+(* Before a past view is made: the garbage of those before it freed, when it is worth it. The one who asks for a past
+   view pays, a part of what the last one cost, and no write or question alone does. *)
+let tidy () =
+  let n = Atomic.get undone_since in
+  if n >= !tidy_after && Atomic.compare_and_set undone_since n 0 then begin
+    Gc.full_major ();
+    ignore (Fulltext.malloc_trim ())
+  end
+
 (* the group [g] undone: the view as it was after group [g.n - 1] *)
 let undo w (g : Group.t) =
+  ignore (Atomic.fetch_and_add undone_since (Array.length g.changes));
   Array.iter
     (fun (c : Group.change) ->
       match c.kind, c.v with
@@ -143,6 +161,7 @@ let at_sized ?within (src : source) n =
   if n < 0 || n > v0.group then Error (Failed (Invalid (Printf.sprintf "no group %d: the database is at group %d" n v0.group)))
   else if n = v0.group then Ok (v0, 0)
   else begin
+    tidy ();
     let w = start v0 and undone_n = ref 0 and stopped = ref None in
     match
       src.back ~before:(v0.group + 1) (fun g ->

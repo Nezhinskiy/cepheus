@@ -770,6 +770,8 @@ The invoices app's questions (2026-11-19), one client, µs, the median of 101 ro
 
 ### Fixes
 
+- Past views (`cepheus.At`) asked one after the other on a large database no longer take the server past its memory: what
+  the closed ones left waited for the collector, more than 1 GB after 25 views; it is freed before the next is made.
 - A `Sum` of ints or money past the 63 bits of an Int is refused, never given wrapped around. A report's sum (and a
   watch's, kept by difference) wrapped silently: four times the largest Int summed to -4, three times to the largest
   less 2, a total that looked right. Each group's Sum now keeps, beside its word, the times it wrapped (one test of

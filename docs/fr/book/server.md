@@ -811,7 +811,9 @@ read-only »).
   plus ancien groupe atteint. Un fork partage l'état d'où il part (une structure persistante) : il ne copie rien.
 - **Tenue par la connexion.** Une connexion tient 16 vues au plus (`too_large` au-delà) ; `Unview` en ferme une, une vue
   sans usage pendant 600 s est fermée par le ticker du serveur, et toutes se ferment avec leur connexion. La mémoire
-  d'une vue, ce sont ses changements défaits, ou les écritures de son fork.
+  d'une vue, ce sont ses changements défaits, ou les écritures de son fork ; ce que laissent les vues passées fermées est
+  libéré avant que la suivante soit faite, dès que 65 536 changements ont été défaits, pour que des vues demandées l'une
+  après l'autre ne s'accumulent pas en mémoire.
 - **Les droits.** Une vue se lit avec les droits du token sur sa base ; les faits d'une vue passée d'un kind que le token
   ne peut pas lire ne sont pas donnés, comme pour la base maintenant.
 

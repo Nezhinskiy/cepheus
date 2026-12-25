@@ -367,6 +367,32 @@ let restore_tests () =
      C.check (List.exists (fun (e, p, _, st) -> e = b && p = ps.known && st = 2) (mine (view db))) "restore: the derived fact back"
    | Error m -> C.fail "restore: refused: %s" m)
 
+(* past views asked one after the other: what one leaves is freed before the next is made, once it is worth it *)
+let past_tidied () =
+  section "at: the garbage of the past views before is freed first";
+  let after = !History.tidy_after in
+  Fun.protect ~finally:(fun () -> History.tidy_after := after) @@ fun () ->
+  let db = kept_fork () in
+  let[@warning "-8"] [ m ] = ok "declare" (declare db [ prop ~many:true "t/n" Tint ]) in
+  let a = thing (ok "a" (write db [ Add (-1, m, Int 0) ])) (-1) in
+  let n = (view db).group in
+  for i = 1 to 30 do ignore (ok "s" (write db [ Add (a, m, Int i) ])) done;
+  let old = Weak.create 1 in
+  let[@inline never] look () = match at db n with
+    | Ok v -> C.check (values v a m = [ Int 0 ]) "tidy: the state as it was"; Weak.set old 0 (Some v)
+    | Error _ -> C.fail "tidy: refused" in
+  History.tidy_after := max_int;
+  Atomic.set History.undone_since 0;
+  look ();
+  C.check (Atomic.get History.undone_since >= 30) "tidy: the changes undone are counted (%d)" (Atomic.get History.undone_since);
+  C.check (Weak.check old 0) "tidy: below the bound, nothing is collected";
+  History.tidy_after := 10;
+  let first = Weak.create 1 in
+  Weak.blit old 0 first 0 1;
+  look ();
+  C.check (not (Weak.check first 0)) "tidy: the view before is freed when the next is made";
+  C.check (Atomic.get History.undone_since < 100) "tidy: counted anew (%d)" (Atomic.get History.undone_since)
+
 let () =
   let seeds = ref 6 in
   Arg.parse [ ("--seeds", Arg.Set_int seeds, "N random workloads") ] ignore "history [--seeds N]";
@@ -374,6 +400,7 @@ let () =
   fork_lazy ();
   at_rename ();
   at_cap ();
+  past_tidied ();
   at_erased ();
   groups_filters (max 1 (!seeds / 2));
   revert_tests ();

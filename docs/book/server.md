@@ -741,7 +741,8 @@ and `Write` for a fork (a past view is read only: `invalid`, "a past view is rea
   reaches. A fork shares the state it starts from (a persistent structure): it copies nothing.
 - **Held by the connection.** A connection holds 16 views at most (`too_large` past them); `Unview` closes one, a view
   unused for 600 s is closed by the server's ticker, and all close with their connection. A view's memory is its
-  changes undone, or its fork's writes.
+  changes undone, or its fork's writes; what closed past views leave is freed before the next one is made, once 65,536
+  changes were undone, so that views asked one after the other don't pile up in memory.
 - **Rights.** A view is read with the token's rights on its database; a past view's facts of a kind the token may
   not read are not given, as for the database now.
 
