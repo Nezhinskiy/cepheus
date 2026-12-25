@@ -118,6 +118,7 @@ and conn = {
       (* the monotonic clock's microseconds at the end of the question just answered, among the frames of one input,
          or when the input's bytes were read (Core.input ~arrived); 0 otherwise: the next frame's [t0], so that a
          request reads the clock once, at its end (Timings) *)
+  mutable skip : int;  (* the bytes still to come of a request refused for its length: dropped as they come (Core.input) *)
   mutable t0 : int;  (* the frame being handled: its start, when [mark] gave it; 0: read the clock *)
   mutable qring : Timings.ring;
       (* the ring its questions are recorded into: database [qdb]'s of domain [qdom] (its reading thread's), looked up
@@ -159,7 +160,7 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
         { srv; cid; token = None; seen = Tokens.empty; seen_reg = Atomic.get srv.reg; opened = []; rights = [||]; kinds = [||]; session = 0; om = Mutex.create (); oc = Condition.create ();
           out = Buffer.create 4096; body = Buffer.create 4096; scratch = Buffer.create 1024; wbody = Buffer.create 256;
           inflight = 0; requests = 0; flush; submit; pm = Mutex.create (); pushes = Buffer.create 256; watching = []; kept_cells = 0;
-          closed = false; wake; close; failed = Atomic.make false; gone; puts = Hashtbl.create 2; mark = 0; t0 = 0;
+          closed = false; wake; close; failed = Atomic.make false; gone; puts = Hashtbl.create 2; mark = 0; skip = 0; t0 = 0;
           qring = [||]; qdb = -1; qdom = -1; follower = false; views = Views.create (); feeds = Hashtbl.create 2 }
       in
       Hashtbl.replace srv.conns cid c;
@@ -1891,9 +1892,23 @@ let max_hello = 4096
    the output's lock: a reply appended by another thread meanwhile is seen at the next frame. *)
 let max_out = 1 lsl 20
 
+(* The longest request whose bytes are dropped one after the other, once it is refused for its length: past it, the
+   length is no request's, and the connection closes. *)
+let max_skip = 1 lsl 30
+
+(* a kind of request that is dropped alone: no Piece comes after it (Put, RdfLoad: their bytes go in pieces of a MiB, so
+   that no program sends them so long) *)
+let alone kind = kind <> Wire.k_put && kind <> Wire.k_piece && kind <> Wire.k_rdf_load
+
+(* the bytes a connection keeps of the frame whose first four are here: the whole frame, or its header when it is over
+   the limit *)
+let room len = if len > Wire.max_frame then Wire.header else 4 + len
+
 (* Every complete frame of [buf] from [off] to [stop], until the connection has its limit of writes in flight or
-   [max_out] of replies not sent: the offset of the first byte not used, and why it stopped. A frame over the limit (before Hello, over [max_hello])
-   closes the connection before its body is read. A request that raises what it does not expect is answered internal and closes the connection
+   [max_out] of replies not sent: the offset of the first byte not used, and why it stopped. A frame over the limit is
+   answered too_large before its body is read, and its body dropped as it comes (so a program of before, which
+   sends such a request again on each new connection, gets its answer); before Hello, over [max_hello], it closes the
+   connection, as one that no request is. A request that raises what it does not expect is answered internal and closes the connection
    ([fail]): the frames of its reply sent before (a Find's first rows) end with that error, which the client takes
    as the reply's end. A connection that another of its threads failed ([broke]) reads no more requests. *)
 let input c ~arrived buf off stop =
@@ -1902,12 +1917,24 @@ let input c ~arrived buf off stop =
   c.mark <- arrived;
   let rec go o =
     if Atomic.get c.failed then o, Shut
+    else if c.skip > 0 then begin
+      let k = min c.skip (stop - o) in
+      c.skip <- c.skip - k;
+      if c.skip > 0 then o + k, Need else go (o + k)
+    end
     else if c.inflight >= c.srv.max_inflight then o, Full
     else if Buffer.length c.out > max_out then o, Flush
     else if stop - o < 4 then o, Need
     else
       let len = Wire.u32 buf o in
-      if len > Wire.max_frame || len < 6 then begin
+      let long = c.token <> None && len > Wire.max_frame && len <= max_skip in
+      if long && stop - o < Wire.header then o, Need
+      else if long && alone (Bytes.get_uint8 buf (o + 8)) then begin
+        err c ~id:(Wire.u32 buf (o + 4)) ~kind:(Bytes.get_uint8 buf (o + 8)) "too_large" "%s" (Wire.too_long ~limit:Wire.max_frame len);
+        c.skip <- len - (Wire.header - 4);
+        go (o + Wire.header)
+      end
+      else if len > Wire.max_frame || len < 6 then begin
         err c ~id:0 ~kind:0 "too_large" "a frame of %d bytes (the limit is %d)" len Wire.max_frame;
         o, Shut
       end

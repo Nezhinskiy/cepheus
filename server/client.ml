@@ -146,6 +146,9 @@ let local_stop = function None -> None | Some t -> ignore (timeout_ms (Some t));
 
 exception Broken of string
 
+(* a request over the frame's limit: nothing of it was sent, the connection is as it was *)
+exception Too_large of string
+
 (* a Raft cluster's refusal: Some address, the leader's, to ask instead (not_leader); None, no leader now
    (no_leader): asked again after a pause. [with_retry] follows both, within the retry budget *)
 exception Moved of string option
@@ -191,7 +194,11 @@ let pieced = function
   | Wire.RdfLoad l when String.length l.data > piece -> Some (Wire.RdfLoad { l with data = "" }, l.data)
   | _ -> None
 
-(* queue a request: it leaves at the next [flush] *)
+(* the longest frame the server takes, as its Welcome says it *)
+let frame_limit c = match c.welcome with Some (Wire.Welcome w) when w.frame > 0 -> min w.frame Wire.max_frame | _ -> Wire.max_frame
+
+(* Queue a request: it leaves at the next [flush]. Over the limit, Too_large, and nothing is queued: the server would
+   refuse it, and one of before would close the connection. *)
 let send c req =
   let id = c.next_id in
   (* 1 to 2^31 - 1, then 1 again: 0 is the server's own id, for a frame that says why it closes the connection *)
@@ -213,6 +220,8 @@ let send c req =
      done
    | None ->
      Wire.put_request c.body req;
+     let n = Buffer.length c.body + Wire.header - 4 and limit = frame_limit c in
+     if n > limit then (Buffer.reset c.body; raise (Too_large (Wire.too_long ~limit n)));
      Wire.add_frame c.out ~id ~kind:(Wire.request_kind req) ~flags:0 c.body);
   id
 
@@ -246,7 +255,7 @@ let next_frame c =
   in
   fill 4;
   let len = Wire.u32 c.inb 0 in
-  if len < 6 || len > Wire.max_frame then raise (Broken "a malformed frame");
+  if len < 6 || len > Wire.max_frame then raise (Broken (Printf.sprintf "a malformed frame, of %d bytes (the limit is %d)" len Wire.max_frame));
   fill (4 + len);
   let id = Wire.u32 c.inb 4 and kind = Bytes.get_uint8 c.inb 8 and flags = Bytes.get_uint8 c.inb 9 in
   let body = Bytes.sub c.inb Wire.header (len - 6) in
@@ -327,9 +336,11 @@ let recv c id =
   | fs -> join (List.map (fun (k, f, b) -> decode k f b) fs)
 
 let call c req =
-  let id = send c req in
-  flush c;
-  recv c id
+  match send c req with
+  | exception Too_large message -> Wire.Err { code = "too_large"; message }
+  | id ->
+    flush c;
+    recv c id
 
 (* Error (permanent, why): a refusal that trying again will not change (the token, the version, another cluster) *)
 let hello c =
@@ -671,9 +682,12 @@ let facts_of (v : Store.view) thing =
   List.rev !l
 
 (* [attempt ()] again on a new connection after a broken one (the server stopped, restarted, or closed an idle
-   connection), until it returns or the budget is spent; then [gave_up ()] *)
+   connection), until it returns or the budget is spent; then [gave_up ()]. The budget runs from the first trouble. At
+   once after the first break, then after a pause: a server that ends the connection at each try is asked a few
+   times, not without end. *)
 let with_retry c attempt gave_up =
-  let deadline = Unix.gettimeofday () +. !retry_budget in
+  let until = ref 0. and breaks = ref 0 in
+  let deadline () = if !until = 0. then until := Unix.gettimeofday () +. !retry_budget; !until in
   (* the pause between two tries doubles up to 1 s; in a Raft cluster (its members known) up to 50 ms: another member
      answers at once, and an election lasts about a second *)
   let cap = if c.members <> [] then 0.05 else 1.0 in
@@ -683,6 +697,7 @@ let with_retry c attempt gave_up =
     | exception Moved where when c.seek_writes ->
       (* to the server named (a leader, a replica's primary), or to the one that takes writes now; a pause first
          when none is named, or this one again (an election) *)
+      let deadline = deadline () in
       if Unix.gettimeofday () > deadline then gave_up "no server took the writes within the retry budget"
       else begin
         let moved = match where with Some a -> (try let a' = address_of_string a in let m = a' <> c.address in c.address <- a'; m with Config.Bad _ -> false) | None -> false in
@@ -694,7 +709,7 @@ let with_retry c attempt gave_up =
     | exception Moved where ->
       (* a Raft cluster: to its leader (at once the first time, then after a pause: an address that sends back),
          or again here after a pause while an election runs *)
-      if Unix.gettimeofday () > deadline then gave_up "no leader answered within the retry budget"
+      if Unix.gettimeofday () > deadline () then gave_up "no leader answered within the retry budget"
       else begin
         let moved = match where with Some a -> (try let a' = address_of_string a in let m = a' <> c.address in c.address <- a'; m with Config.Bad _ -> false) | None -> false in
         if not moved then Unix.sleepf pause;
@@ -704,12 +719,18 @@ let with_retry c attempt gave_up =
           gave_up (match where with Some a -> Printf.sprintf "not_leader: the leader is at %s, which this connection cannot reach (%s)" a m | None -> m)
         | Error (false, _) -> Unix.sleepf pause; go (min cap (pause *. 2.))
       end
-    | exception Broken m when c.seek_writes -> (
+    | exception Broken m when c.seek_writes ->
       (* the server that takes writes: this one again, or another (a promotion, a new leader) *)
-      match seek ~deadline c with
-      | Ok () -> go pause
-      | Error (_, m') -> gave_up (if m' = m then m else m ^ "; " ^ m'))
+      let deadline = deadline () in
+      let pause = broke pause in
+      if Unix.gettimeofday () > deadline then gave_up m
+      else (
+        match seek ~deadline c with
+        | Ok () -> go pause
+        | Error (_, m') -> gave_up (if m' = m then m else m ^ "; " ^ m'))
     | exception Broken m ->
+      let deadline = deadline () in
+      let pause = broke pause in
       let rec again pause =
         if Unix.gettimeofday () > deadline then gave_up m
         else
@@ -728,6 +749,10 @@ let with_retry c attempt gave_up =
             again (min cap (pause *. 2.))
       in
       again pause
+  (* one more break: the pause made, but at the first, and the next one's length *)
+  and broke pause =
+    incr breaks;
+    if !breaks = 1 then pause else (Unix.sleepf pause; min cap (pause *. 2.))
   in
   go 0.01
 
@@ -1367,8 +1392,14 @@ let watch c db ?(select = Wire.Give [||]) ?(from = 0) ?(extra = []) ?(order = To
   if c.spoken < 10 && Wire.needs_10 select then invalid_arg (no_window c.spoken);
   if c.spoken < 16 && Wire.needs_16 extra then invalid_arg (no_formula c.spoken);
   if List.length query.where > Wire.max_patterns then invalid_arg (too_many_patterns query);
-  let id = send c (Wire.Watch { db = db.handle; query; select; from; wextra = extra; worder = order; wtimeout = ms }) in
-  flush c;
+  let id = c.next_id in
+  (match send c (Wire.Watch { db = db.handle; query; select; from; wextra = extra; worder = order; wtimeout = ms }) with
+   | _ -> flush c
+   | exception Too_large message ->
+     (* refused before it is sent: its first message is its end *)
+     let b = Buffer.create 128 in
+     Wire.put_reply b (Wire.Err { code = "too_large"; message });
+     Hashtbl.replace c.early id [ Wire.k_watch, Wire.f_error, Buffer.to_bytes b ]);
   id
 
 (* the next message of watch [id], its frames joined *)

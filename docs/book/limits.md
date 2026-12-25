@@ -153,7 +153,7 @@ defaults, and the cache's size (`set_cache`).
 
 | what | limit or default | where |
 |---|---|---|
-| a frame | at most 16 MiB of body (a length over it is answered `too_large` and the connection closes before the body is read); before Hello, 4 KiB (a Hello is a few hundred bytes); a header of 10 bytes | `Wire.max_frame`, `Core.max_hello`, `Wire.header` |
+| a frame | at most 16 MiB of body (the client refuses a longer request before it sends it; the server answers it `too_large` before its body is read, drops the body as it comes and goes on; past 1 GiB, or for a file's pieces, it closes the connection); before Hello, 4 KiB (a Hello is a few hundred bytes); a header of 10 bytes | `Wire.max_frame`, `Core.max_skip`, `Core.max_hello`, `Wire.header` |
 | a connection's reading buffer | 64 KiB, grown to a longer frame once a token was shown, back to 64 KiB once it is used; the buffers' bytes beyond their 64 KiB, server-wide: 64 MiB (four frames of 16 MiB), a connection that would pass it waiting for room before it reads on | `Net.base`, `Net.max_reading` |
 | writes in flight a connection | 1,024 (stated in Welcome); at the limit the server stops reading the socket | `Core.create ~max_inflight` |
 | replies not yet sent a connection | past 1 MiB, the server decodes no more of its requests until they are sent (a program that sends many requests and reads nothing holds a MiB and one reply of the server's memory); sent in pieces of 64 KiB, the output's memory given back past a chunk | `Core.max_out`, `Net.serve_conn` |

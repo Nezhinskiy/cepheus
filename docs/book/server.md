@@ -498,8 +498,10 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 ```
 
 - `id`: chosen by the client; a reply carries its request's id and kind.
-- A frame over 16 MiB is answered `too_large` and the connection closes: a peer that announces 4 GiB cannot make the
-  server allocate it. Before Hello the limit is 4 KiB: a peer that has shown no token holds 64 KiB of the server's
+- A request over 16 MiB is answered `too_large` under its own id before its body is read; the body is dropped as it
+  comes, never held, and the connection goes on. Past 1 GiB the connection closes: a peer that announces 4 GiB cannot
+  make the server allocate it. The clients refuse such a request themselves, before they send it (tested:
+  `test/server_big.ml`). Before Hello the limit is 4 KiB: a peer that has shown no token holds 64 KiB of the server's
   memory at most. A count inside a body (of facts, of rows, of operations) larger than the bytes that remain is
   refused before anything is allocated.
 - **Values** are coded as in the journal: a tag byte (0 int, 1 float, 2 false, 3 true, 4 text,
@@ -707,7 +709,7 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 | `auth` | Hello with an unknown token; a request before Hello; a token removed since | check the token; the connection closes |
 | `denied` | the token lacks the right for this database or operation; a session of another token | a token with the right |
 | `version` | Hello with a protocol version the server does not speak (it speaks 1 to 16) | a library connects again in the version before; else a server and a library of the same release |
-| `too_large` | a frame over 16 MiB (the connection closes); a question past the server's work budget, or an answer it would hold past its cells (a Find with Sort or aggregates, a watch's first answer); a Watch past the watches of a connection or of the server ([limits](limits.md#questions)) | write in smaller groups; ask a narrower question, or pages; unwatch first |
+| `too_large` | a request over 16 MiB (nothing is applied, the connection goes on); a question past the server's work budget, or an answer it would hold past its cells (a Find with Sort or aggregates, a watch's first answer); a Watch past the watches of a connection or of the server ([limits](limits.md#questions)) | write in smaller groups; ask a narrower question, or pages; unwatch first |
 | `unknown_database` | a name or handle the server does not hold | declare it in cluster.toml |
 | `stopping` | the server is stopping | connect again: the library does |
 | `too_many_connections` | a new connection over the Unix socket while the server holds `max_connections` (request id 0; over TCP the connection is closed without a word) | connect later, or raise the limit |

@@ -436,7 +436,7 @@ and serve_conn ?tls (srv : Core.t) (dbs : registry) ~idle ~t0 ~before fd make_io
        | Core.Need ->
          (* room for the frame begun: its length is known once its first 4 bytes are here *)
          if !have >= 4 then begin
-           let need = 4 + Wire.u32 !buf 0 in
+           let need = Core.room (Wire.u32 !buf 0) in
            if need > Bytes.length !buf then begin
              if not (take_room (need - Bytes.length !buf)) then raise Exit;
              let b = Bytes.create need in

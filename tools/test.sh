@@ -153,6 +153,7 @@ step 2 $b/search.exe --seeds "${SEARCH_SEEDS:-100}"
 step 1 $b/reports.exe
 step 1 $b/server_tls.exe "$tmp/cepheus-tls"
 step 1 $b/server_limits.exe "$tmp/cepheus-limits"
+step 1 $b/server_big.exe "$tmp/cepheus-big"
 step 1 $b/server_guard.exe "$tmp/cepheus-guard"
 step 1 $b/server_transfer.exe "$tmp/cepheus-transfer"
 # a replica: its simulation (REPLICA_SEEDS seeds, 300 by default; its stderr: the failures it gives the engines),

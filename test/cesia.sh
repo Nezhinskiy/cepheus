@@ -70,7 +70,7 @@ prog=""
 stop() {
   [ -n "$prog" ] && kill "$prog" 2>/dev/null
   # the failover's servers too
-  for p in $(cat "$tmp/pid" "$tmp"/f/*/pid 2>/dev/null); do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
+  for p in $(cat "$tmp/pid" "$tmp/door.pid" "$tmp"/f/*/pid 2>/dev/null); do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
   # the databases' visibility pages (/dev/shm/cepheus-ID.visible, ID the 16 bytes after DIR/cepheus's first line)
   for d in "$tmp"/s/data/*/ "$tmp"/f/*/data/*/; do
     if [ -f "$d/cepheus" ]; then rm -f "/dev/shm/cepheus-$(od -An -tx1 -j17 -N16 "$d/cepheus" | tr -d ' \n').visible"; fi
@@ -102,6 +102,19 @@ export CEPHEUS_OWL="cepheus://127.0.0.1:$port/owl"
 timeout 120 cesia run --allow native=cepheus,env,read,net=:0 src/live.ce < /dev/null > "$tmp/live.out" 2>&1 || { cat "$tmp/live.out"; exit 1; }
 diff "$root/test/cesia-live.expected" "$tmp/live.out" || { echo "cesia live: the output differs from test/cesia-live.expected"; exit 1; }
 
+# requests over the frame's limit: refused at once, the connection usable after; and a write whose connection a door
+# (test/server_big.ml) ends at each try: given up after the retry budget (30 s, in the background meanwhile), tried
+# some tens of times, not thousands
+cp "$root/test/cesia-big.ce" src/big.ce
+timeout 60 cesia run --allow native=cepheus,env,read,net=:0 src/big.ce < /dev/null > "$tmp/big.out" 2>&1 || { cat "$tmp/big.out"; exit 1; }
+printf 'big write: true\nbig write, then a small one: true\nbig find: true\nbig watch: true\nthen a find: 1\n' | diff - "$tmp/big.out" || { echo "cesia big: the output differs"; exit 1; }
+mkdir -p "$tmp/d"
+"$root/_build/default/test/server_big.exe" door "$tmp/s/r/.s.cepheus.$port" "$tmp/d/.s.cepheus.$port" < /dev/null > "$tmp/door.log" 2>&1 &
+echo $! > "$tmp/door.pid"
+for _ in $(seq 200); do [ -S "$tmp/d/.s.cepheus.$port" ] && break; sleep 0.02; done
+CEPHEUS_URL="cepheus://localhost:$port/tls?socket=$tmp/d" timeout 90 cesia run --allow native=cepheus,env,read,net=:0 src/big.ce door < /dev/null > "$tmp/cut.out" 2>&1 &
+cut=$!
+
 # a token with rights per kind: its reads go to the server, it may not declare a kind it may not add
 cp "$root/test/cesia-kinds.ce" src/kinds.ce
 kinds=$($B token add kinds --database "local=read:note;add:note" --config "$cfg" 2>/dev/null)
@@ -126,6 +139,13 @@ sleep 1.5
 CEPHEUS_KNOW="cepheus://localhost:$port/know?socket=$tmp/s/r" timeout 120 cesia run --allow native=cepheus,env,read src/know.ce < /dev/null > "$tmp/know.out" 2>&1 || { cat "$tmp/know.out"; exit 1; }
 grep -q '^know: [0-9]* checks passed, 0 failed$' "$tmp/know.out" || { echo "cesia know: a check failed"; cat "$tmp/know.out"; exit 1; }
 echo "cesia know: $(sed -n 's/^know: \([0-9]*\) checks passed, 0 failed$/\1/p' "$tmp/know.out") checks of the knowledge tool's calls at a server"
+
+wait $cut || { echo "cesia big: a write whose connection is cut at each try did not end"; cat "$tmp/cut.out"; exit 1; }
+printf 'cut write: unreachable\nthen a find: true\n' | diff - "$tmp/cut.out" || { echo "cesia big: the output through the door differs"; exit 1; }
+cuts=$(cat "$tmp/d/.s.cepheus.$port.cuts")
+[ "$cuts" -ge 2 ] && [ "$cuts" -le 100 ] || { echo "cesia big: a write cut at each try was sent $cuts times"; exit 1; }
+kill "$(cat "$tmp/door.pid")" 2>/dev/null || true
+echo "cesia big: a write, a question and a watch over 16 MiB refused at once; a write cut at each try given up after $cuts tries"
 
 # kill -9 while the program writes, then a new server on the same data: the client connects again and sends again
 export CEPHEUS_URL="cepheus://localhost:$port/restart?socket=$tmp/s/r"

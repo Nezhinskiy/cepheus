@@ -40,6 +40,11 @@ let oldest = 1
 let header = 10
 let max_frame = 16 lsl 20
 
+(* why a request of [n] bytes, its header counted as in the frame's length, is refused, by the client before it is sent
+   and by the server that gets it *)
+let too_long ~limit n =
+  Printf.sprintf "a request of %d bytes (the limit is %d): write in several groups, ask with fewer values" n limit
+
 (* request kinds; a reply has its request's kind *)
 let k_hello = 1
 let k_open = 2

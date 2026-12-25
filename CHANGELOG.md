@@ -55,6 +55,10 @@ For Celestial's knowledge tool:
   costs one `SUM`. What holds a volatile function is still made again at each turn.
 - `FormulaSteps(db, steps)`: the steps a formula may take in a database, 1 to 10,000,000 (1,000,000 without it); past
   them its value is `#CALC!`.
+- A write, a question or a watch whose message passes 16 MiB is refused at once, `too_large` with its size and the limit,
+  and the connection goes on: the clients sent it again without end, at full speed, and no answer came. The server
+  answers it too, to a client of 0.1.0. A request whose connection breaks at each try ends `unreachable` after 30 s, tried
+  after growing pauses.
 - `Migrate(..., from = ...)` is refused at a server below protocol 16, which would lose the converted values; every
   other change of the schema runs again at a server of 0.1.0 (its schema was read with a property it does not know).
 - `LOG` is exact on the powers of its base (`LOG(1000)` and `LOG(125, 5)` are 3), no formula gives `-0`, and `DAYS360` counts

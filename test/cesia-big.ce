@@ -1,0 +1,47 @@
+(** Requests over the frame's limit (16 MiB) from the Cesia client, over TLS (CEPHEUS_TLS), so that all goes through the
+    server: refused at once, too_large, with their size and the limit, the connection usable after. With the argument
+    door, through a door that ends the connection at each write (test/server_big.ml): the write ends unreachable once the
+    retry budget (30 s) is spent, and the connection still reads.
+
+    cesia run --allow native=cepheus,env,read,net=:0 src/big.ce [door] *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/io
+use std/result
+use std/sys
+use std/text
+use std/value
+
+Note = cepheus.Kind("note", {Title: cepheus.Text(), N: cepheus.Int(), Mark: cepheus.Text(unique = true)})
+token = sys.Env("CEPHEUS_TOKEN")
+mib = text.Repeat(1048576, "x")
+
+told(e) = e.Code == "too_large" and text.Contains("16777216", e.Message)   (* The limit named. *)
+
+defn overLimit()
+  db = cepheus.Connect(sys.Env("CEPHEUS_TLS"), [Note], token = token, ca = sys.Env("CEPHEUS_CA"))?
+  full(n) = [cepheus.Add(cepheus.New(k), Note.Title, "$k$mib") for k in 1..n]
+  io.Print("big write:", told(cepheus.Write(full(17), db).Error))
+  io.Print("big write, then a small one:", result.IsOk(cepheus.Insert(Note, {Title: "small", N: 1, Mark: "big-small"}, db)))
+  many = ["$k$mib" for k in 1..17]
+  asked = (x, t) -> {Where: [[x, Note.Title, t], cepheus.In(t, many)], Give: {X: x}}
+  io.Print("big find:", told(cepheus.Find(2, asked, db).Error))
+  io.Print("big watch:", told(cepheus.Watch(2, asked, db).Error))
+  io.Print("then a find:", value.Len(cepheus.Find(2, (x, t) -> {Where: [[x, Note.Mark, "big-small"], [x, Note.Title, t]], Give: {T: t}}, db)?))
+  cepheus.Close(db)
+  result.Ok(missing)
+end
+
+defn throughDoor()
+  db = cepheus.Connect(sys.Env("CEPHEUS_URL"), [Note], token = token)?
+  got = cepheus.Insert(Note, {Title: "cut", N: 1, Mark: "big-cut"}, db)
+  io.Print("cut write:", got.Error.Code)
+  io.Print("then a find:", result.IsOk(cepheus.Find(2, (x, n) -> {Where: [[x, Note.Title, "cut"], [x, Note.N, n]], Give: {N: n}}, db)))
+  cepheus.Close(db)
+  result.Ok(missing)
+end
+
+got = if value.Len(sys.Args) > 0 throughDoor() else overLimit() end
+if result.IsErr(got)
+  io.Print("failed:", got.Error)
+  sys.Exit(1)
+end

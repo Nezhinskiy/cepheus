@@ -6,7 +6,9 @@
    The transport is the OCaml client's (Client: the socket, TLS, Hello, the session and the follow stream of local
    reads). When the connection breaks, the reader connects again with the same session and sends again every request
    not answered, a write with its serial, so that it is applied once (G14); after the retry budget, each one gets
-   unreachable. A connection that follows the server that takes writes (Client.seek_writes: given several servers,
+   unreachable. So does a request whose connection breaks at each try, a budget after its first break, each try after
+   a longer pause: a server that closes instead of answering is asked a few times, not without end. A request over
+   the frame's limit is refused before it is sent (too_large). A connection that follows the server that takes writes (Client.seek_writes: given several servers,
    cepheus://a,b,c/db, or one that takes writes or leads and that can reach the others) connects again to the one
    that takes writes now (Client.seek: a promoted replica, a new leader); a reply that says its server takes no
    writes (not_leader, no_leader, read_only) is not given to the fiber: the connection moves where it says (the Raft
@@ -231,6 +233,10 @@ type waiter = {
   watch : shared option;  (* a Watch: its pushes go to the shared watch, until Unwatch *)
   sent : float;  (* when: the round trip's time *)
   mutable parts : (int * int * Bytes.t) list;  (* the frames of its reply so far, newest first *)
+  mutable breaks : int;  (* how many times the connection broke while it was in flight *)
+  mutable since : float;  (* when it first did *)
+  mutable tried : float;  (* when it was last sent *)
+  mutable pushed : bool;  (* a Watch: a message came since *)
   mutable reply : Wire.reply option;
   mutable wake : (unit -> unit) option;  (* the parked fiber's resume *)
 }
@@ -259,6 +265,10 @@ type t = {
 
 let error code message = Wire.Err { code; message }
 
+let waiter ?watch req =
+  let now = Unix.gettimeofday () in
+  { req; watch; sent = now; parts = []; breaks = 0; since = 0.; tried = now; pushed = false; reply = None; wake = None }
+
 (* the reply of a request in several frames: the rows of a Find, the bytes of a Load, the parts of a Module, joined *)
 let assemble parts =
   let decode (k, f, b) = Client.decode k f b in
@@ -272,6 +282,21 @@ let answer w r =
   let k = w.wake in
   w.wake <- None;
   k
+
+(* the serial of a write answered *)
+let answered t w =
+  match w.req with
+  | Wire.Write x -> Hashtbl.remove t.unanswered x.serial
+  | Wire.Put x -> Hashtbl.remove t.unanswered x.serial
+  | _ -> ()
+
+(* with [m] held: a request that ends here with this error, a watch from its source; gives what to call once [m] is
+   released *)
+let refuse t w code message =
+  answered t w;
+  match w.watch with
+  | Some sh -> fun () -> deliver sh (Live.Ended { code; message })
+  | None -> Option.value (answer w (error code message)) ~default:ignore
 
 (* every request waiting gets this error; [up]: the connection is up again for the next ones (in the same section, so
    that no request is queued in between and forgotten) *)
@@ -321,7 +346,7 @@ let dispatch t id kind flags body =
     moving t (Option.get (move_of t flags kind body));
     Mutex.unlock t.m;
     shut t
-  | Some { watch = Some sh; _ } ->
+  | Some ({ watch = Some sh; _ } as w) ->
     (* a push of a watch: its frames joined, then given to the shared watch *)
     if flags land Wire.f_error <> 0 then begin
       Hashtbl.remove t.by_id id;
@@ -338,6 +363,7 @@ let dispatch t id kind flags body =
         if flags land Wire.f_more <> 0 then (sh.parts <- Some m; Mutex.unlock t.m)
         else begin
           sh.parts <- None;
+          w.pushed <- true;
           Mutex.unlock t.m;
           deliver sh (live_of m)
         end)
@@ -353,9 +379,8 @@ let dispatch t id kind flags body =
       t.moving_since <- 0.;
       t.pause <- 0.01;
       Hashtbl.remove t.by_id id;
+      answered t w;
       (match w.req with
-       | Wire.Write x -> Hashtbl.remove t.unanswered x.serial
-       | Wire.Put x -> Hashtbl.remove t.unanswered x.serial
        | Wire.Get _ -> t.rtt <- (0.875 *. t.rtt) +. (0.125 *. (Unix.gettimeofday () -. w.sent))
        | _ -> ());
       let r = try assemble w.parts with Client.Broken m -> error "protocol" m in
@@ -366,14 +391,39 @@ let dispatch t id kind flags body =
 
 (* in the reader: connect again, and send again what was not answered, in the order it was first sent. [up] is false
    meanwhile, so that a request made then is queued; it turns true, and the requests queued until then are sent,
-   while [wm] is still held: a request made after waits for [wm] a moment, and none is forgotten. *)
-let reconnect t =
+   while [wm] is still held: a request made after waits for [wm] a moment, and none is forgotten. [why]: what ended the
+   connection, as the requests given up say it. *)
+let reconnect t why =
   Mutex.lock t.m;
   t.up <- false;
   let move = t.move and since = t.moving_since in
   t.move <- None;
+  let now = Unix.gettimeofday () in
+  (* what to call once every lock is released: the fibers of the requests that end here *)
+  let ends = ref [] in
+  (* The requests in flight when the connection broke by itself: one more break for each. One that broke it for the
+     whole budget is given up; the pause before the next try grows with the breaks, and there is none at the first (a
+     server that restarted, an idle connection closed). A watch answered, and quiet for longer than the budget, counts
+     anew. *)
+  let most = ref 0 in
+  if move = None then
+    List.iter
+      (fun (id, w) ->
+        if w.pushed && now -. w.tried > !Client.retry_budget then w.breaks <- 0;
+        w.breaks <- w.breaks + 1;
+        if w.breaks = 1 then w.since <- now;
+        if now -. w.since > !Client.retry_budget then begin
+          Hashtbl.remove t.by_id id;
+          ends :=
+            refuse t w "unreachable"
+              (Printf.sprintf "the connection broke at each of %d tries in %g s (%s): a write was applied once or not at all" w.breaks (now -. w.since) why)
+            :: !ends
+        end
+        else most := max !most w.breaks)
+      (Hashtbl.fold (fun id w l -> (id, w) :: l) t.by_id []);
   Mutex.unlock t.m;
   Mutex.lock t.wm;
+  if !most > 1 then Unix.sleepf (Float.min 1.0 (0.01 *. Float.pow 2. (float_of_int (min 20 (!most - 2)))));
   let now = Unix.gettimeofday () in
   let deadline = (if since > 0. then since else now) +. !Client.retry_budget in
   (* a move: to the address named first (a server that names itself again, or none, means a pause) *)
@@ -398,15 +448,19 @@ let reconnect t =
   in
   (* a Revert, a Restore and a View are sent once: a revert sent again would find its own changes and refuse them as
      later ones, a view belonged to the connection that ended; they end unreachable, applied once or not at all *)
-  let once = ref [] in
   let resend ws =
     List.iter
       (fun w ->
         match w.req with
         | Wire.Revert _ | Wire.Restore _ | Wire.View _ ->
-          Option.iter (fun k -> once := k :: !once)
-            (answer w (error "unreachable" "the connection to the server broke: the request was applied once or not at all"))
-        | _ -> w.parts <- []; Hashtbl.replace t.by_id (Client.send t.cl (req_of w)) w)
+          ends := refuse t w "unreachable" "the connection to the server broke: the request was applied once or not at all" :: !ends
+        | _ -> (
+          w.parts <- [];
+          w.pushed <- false;
+          w.tried <- Unix.gettimeofday ();
+          match Client.send t.cl (req_of w) with
+          | id -> Hashtbl.replace t.by_id id w
+          | exception Client.Too_large m -> ends := refuse t w "too_large" m :: !ends))
       ws
   in
   (* following the server that takes writes: Client.seek, from the address named; else this one again *)
@@ -443,7 +497,7 @@ let reconnect t =
   in
   go 0.01;
   Mutex.unlock t.wm;
-  List.iter (fun k -> k ()) !once
+  List.iter (fun k -> k ()) !ends
 
 let rec read_loop t =
   Mutex.lock t.m;
@@ -452,14 +506,16 @@ let rec read_loop t =
   t.reading <- not closed;
   Mutex.unlock t.m;
   if not closed then begin
-    let frame = try Some (Client.next_frame t.cl) with Client.Broken _ -> None in
+    let frame = try Ok (Client.next_frame t.cl) with Client.Broken m -> Error m in
     Mutex.lock t.m;
     t.reading <- false;
     Mutex.unlock t.m;
     (match frame with
-     | Some (0, _, _, _) -> reconnect t (* the server says why it closes the connection (idle): what is asked goes again *)
-     | Some (id, kind, flags, body) -> dispatch t id kind flags body
-     | None -> if not t.closed then reconnect t);
+     | Ok (0, kind, flags, body) ->
+       (* the server says why it closes the connection (idle): what is asked goes again *)
+       reconnect t (match Client.decode kind flags body with Wire.Err e -> e.code ^ ": " ^ e.message | _ | (exception Client.Broken _) -> "the server closed the connection")
+     | Ok (id, kind, flags, body) -> dispatch t id kind flags body
+     | Error m -> if not t.closed then reconnect t m);
     read_loop t
   end
 
@@ -476,7 +532,7 @@ let start cl =
 
 (* a request sent now (or after the reconnection under way); its reply is waited for by [wait] *)
 let submit t req =
-  let w = { req; watch = None; sent = Unix.gettimeofday (); parts = []; reply = None; wake = None } in
+  let w = waiter req in
   Mutex.lock t.m;
   if t.closed then (w.reply <- Some (error "closed" "the database is closed"); Mutex.unlock t.m)
   else if not t.up then (t.queued <- w :: t.queued; Mutex.unlock t.m)
@@ -492,12 +548,19 @@ let submit t req =
       Mutex.unlock t.wm
     end
     else begin
-      (* registered before its bytes leave: the reply may come at once *)
-      Hashtbl.replace t.by_id (Client.send t.cl req) w;
-      Condition.signal t.work;
-      Mutex.unlock t.m;
-      (try Client.flush t.cl with Client.Broken _ -> () (* the reader finds it broken too, and sends it again *));
-      Mutex.unlock t.wm
+      match Client.send t.cl req with
+      | exception Client.Too_large m ->
+        (* no fiber waits for it yet: its reply is here when one asks *)
+        let (_ : unit -> unit) = refuse t w "too_large" m in
+        Mutex.unlock t.m;
+        Mutex.unlock t.wm
+      | id ->
+        (* registered before its bytes leave: the reply may come at once *)
+        Hashtbl.replace t.by_id id w;
+        Condition.signal t.work;
+        Mutex.unlock t.m;
+        (try Client.flush t.cl with Client.Broken _ -> () (* the reader finds it broken too, and sends it again *));
+        Mutex.unlock t.wm
     end
   end;
   w
@@ -526,8 +589,15 @@ let read park t req =
              && t.rtt < 100e-6 && Mutex.try_lock t.wm in
   if not fast then (Mutex.unlock t.m; call park t req)
   else begin
-    let w = { req; watch = None; sent = Unix.gettimeofday (); parts = []; reply = None; wake = None } in
-    Hashtbl.replace t.by_id (Client.send t.cl req) w;
+    let w = waiter req in
+    match Client.send t.cl req with
+    | exception Client.Too_large m ->
+      let (_ : unit -> unit) = refuse t w "too_large" m in
+      Mutex.unlock t.m;
+      Mutex.unlock t.wm;
+      wait park t w
+    | id ->
+    Hashtbl.replace t.by_id id w;
     t.caller <- true;
     Mutex.unlock t.m;
     let sent = (try Client.flush t.cl; true with Client.Broken _ -> false) in
@@ -580,7 +650,7 @@ let put park t ~db ~kind ~name ~typ ~owner ~cold ~by ~why data =
 
 (* the watch at the server: its pushes go to [sh]; false when the connection is closed *)
 let watch t sh req =
-  let w = { req; watch = Some sh; sent = Unix.gettimeofday (); parts = []; reply = None; wake = None } in
+  let w = waiter ~watch:sh req in
   Mutex.lock t.m;
   if t.closed then (Mutex.unlock t.m; false)
   else if not t.up then (t.queued <- w :: t.queued; Mutex.unlock t.m; true)
@@ -591,11 +661,18 @@ let watch t sh req =
     if not t.up then (t.queued <- w :: t.queued; Mutex.unlock t.m; Mutex.unlock t.wm)
     else begin
       sh.parts <- None;
-      Hashtbl.replace t.by_id (Client.send t.cl req) w;
-      Condition.signal t.work;
-      Mutex.unlock t.m;
-      (try Client.flush t.cl with Client.Broken _ -> ());
-      Mutex.unlock t.wm
+      match Client.send t.cl req with
+      | exception Client.Too_large m ->
+        let ended = refuse t w "too_large" m in
+        Mutex.unlock t.m;
+        Mutex.unlock t.wm;
+        ended ()
+      | id ->
+        Hashtbl.replace t.by_id id w;
+        Condition.signal t.work;
+        Mutex.unlock t.m;
+        (try Client.flush t.cl with Client.Broken _ -> ());
+        Mutex.unlock t.wm
     end;
     true
   end

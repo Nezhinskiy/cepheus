@@ -545,8 +545,10 @@ flags  = bit 0 more: the reply continues in the next frame of this id (the rows 
 ```
 
 - `id` : choisi par le client ; une réponse porte l'id et le kind (le type de message) de sa requête.
-- Une frame de plus de 16 MiB reçoit la réponse `too_large` et la connexion se ferme : l'autre bout de la connexion,
-  s'il annonce 4 GiB, ne peut pas faire allouer cette mémoire au serveur. Avant Hello, la limite est de 4 KiB :
+- Une requête de plus de 16 MiB reçoit la réponse `too_large` sous son propre id avant que son corps soit lu ; le corps
+  est jeté à mesure qu'il arrive, jamais gardé, et la connexion continue. Au-delà de 1 GiB la connexion se ferme :
+  l'autre bout de la connexion, s'il annonce 4 GiB, ne peut pas faire allouer cette mémoire au serveur. Les clients
+  refusent eux-mêmes une telle requête avant de l'envoyer (testé : `test/server_big.ml`). Avant Hello, la limite est de 4 KiB :
   l'autre bout, tant qu'il n'a montré aucun token, tient au plus 64 KiB de la mémoire du serveur. Un nombre annoncé dans un corps (de faits,
   de lignes, d'opérations) plus grand que les octets qui restent est refusé avant que rien ne soit alloué.
 - Les **valeurs** sont codées comme dans le journal : un octet de tag, qui donne le type (0
@@ -776,7 +778,7 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 | `auth` | Hello avec un token inconnu ; une requête avant Hello ; un token retiré depuis | vérifier le token ; la connexion se ferme |
 | `denied` | il manque au token le droit pour cette base ou cette opération ; une session d'un autre token | un token qui a ce droit |
 | `version` | Hello avec une version du protocole que le serveur ne parle pas (il parle les versions 1 à 16) | une bibliothèque se reconnecte dans la version d'avant ; sinon, un serveur et une bibliothèque d'une même release |
-| `too_large` | une frame de plus de 16 MiB (la connexion se ferme) ; une question qui dépasse le budget de travail du serveur, ou une réponse qu'il tiendrait au-delà de ses cellules (un Find avec Sort ou des agrégats, la première réponse d'un watch) ; un Watch au-delà des watches d'une connexion ou du serveur ([limites](limits.md#les-questions)) | écrire en groupes plus petits ; poser une question plus étroite, ou demander des pages ; faire d'abord un Unwatch |
+| `too_large` | une requête de plus de 16 MiB (rien n'est appliqué, la connexion continue) ; une question qui dépasse le budget de travail du serveur, ou une réponse qu'il tiendrait au-delà de ses cellules (un Find avec Sort ou des agrégats, la première réponse d'un watch) ; un Watch au-delà des watches d'une connexion ou du serveur ([limites](limits.md#les-questions)) | écrire en groupes plus petits ; poser une question plus étroite, ou demander des pages ; faire d'abord un Unwatch |
 | `unknown_database` | un nom ou un handle que le serveur ne tient pas | la déclarer dans cluster.toml |
 | `stopping` | le serveur s'arrête | se reconnecter : la bibliothèque le fait |
 | `too_many_connections` | une nouvelle connexion sur le Unix socket alors que le serveur tient `max_connections` connexions (id de requête 0 ; sur TCP la connexion est fermée sans un mot) | se connecter plus tard, ou relever la limite |
