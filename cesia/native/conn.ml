@@ -403,7 +403,8 @@ let reconnect t why =
   let ends = ref [] in
   (* The requests in flight when the connection broke by itself: one more break for each. One that broke it for the
      whole budget is given up; the pause before the next try grows with the breaks, and there is none at the first (a
-     server that restarted, an idle connection closed). A watch answered, and quiet for longer than the budget, counts
+     server that restarted, an idle connection closed). Fewer than five breaks give up nothing, however far apart: a
+     long request met by two restarts is sent again. A watch answered, and quiet for longer than the budget, counts
      anew. *)
   let most = ref 0 in
   if move = None then
@@ -412,7 +413,7 @@ let reconnect t why =
         if w.pushed && now -. w.tried > !Client.retry_budget then w.breaks <- 0;
         w.breaks <- w.breaks + 1;
         if w.breaks = 1 then w.since <- now;
-        if now -. w.since > !Client.retry_budget then begin
+        if w.breaks >= 5 && now -. w.since > !Client.retry_budget then begin
           Hashtbl.remove t.by_id id;
           ends :=
             refuse t w "unreachable"
