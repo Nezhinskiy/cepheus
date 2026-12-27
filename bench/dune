@@ -84,3 +84,11 @@
  (modules bsbm_nt)
  (ocamlopt_flags (:standard -O3))
  (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
+
+; one large group beside small writes, and the server's memory while large texts are edited (bench/lbench.ml)
+(executable
+ (name lbench)
+ (modules lbench)
+ (libraries cepheus cepheus_server unix threads.posix)
+ (ocamlopt_flags (:standard -O3 -inline 200))
+ (flags (:standard -w +a-4-9-40-41-42-44-45-50-70)))
