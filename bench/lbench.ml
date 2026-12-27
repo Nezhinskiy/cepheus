@@ -8,6 +8,7 @@
         200 lines a group; the resident memory of PID each 50 groups
      lbench.exe page SOCKET TOKEN PID [ROUNDS] [LINES] [BYTES]   a page filled, emptied by one group, erased by another,
         ROUNDS times, small writes beside; the resident memory of PID
+     lbench.exe load SOCKET TOKEN [GROUPS] [OPS]   large groups of new things, one after the other
      lbench.exe small SOCKET TOKEN [SECONDS]   small writes and reads alone, a line of numbers for an A/B *)
 open Cepheus
 open Cepheus_server
@@ -164,6 +165,14 @@ let () =
     let oc = Unix.out_channel_of_descr w in
     Marshal.to_channel oc !spans []; close_out oc;
     ignore (Unix.waitpid [] child)
+  | "load" ->
+    let s = opened sock tok in
+    let groups = arg 4 20 and n = arg 5 50_000 in
+    let t0 = now () in
+    for g = 1 to groups do
+      ignore (ok (Client.write s.c s.db (List.concat (List.init (n / 2) (fun i -> Resolve.[ Add (-(i + 1), s.ps.(10), Value.Int ((g * n) + i)); Add (-(i + 1), s.ps.(11), Value.Text (Printf.sprintf "%d-%d" g i)) ])))))
+    done;
+    Printf.printf "%d groups of %d additions: %.2f s\n%!" groups n (now () -. t0)
   | "small" ->
     let s = opened sock tok in
     let secs = float (arg 4 5) in
@@ -174,4 +183,4 @@ let () =
     let e = snd (List.hd e.things) in
     let r = List.init 20_000 (fun _ -> let t = now () in ignore (ok (Client.get s.c s.db e)); now () -. t) in
     show "read " r
-  | _ -> prerr_endline "stall | edits | page | small"
+  | _ -> prerr_endline "stall | edits | page | load | small"
