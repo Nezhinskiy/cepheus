@@ -101,7 +101,7 @@ let run seed =
   Hashtbl.replace views !v.group !v;
   let things = ref [||] in
   let pick () = if Array.length !things = 0 then Store.max_thing !v + 1 else !things.(Rng.int r (Array.length !things)) in
-  let statuses = [| "unpaid"; "paid"; "late" |] and tags = [| "hot"; "cold" |] and names = [| "ada"; "bob"; "cyd"; "dee" |] in
+  let statuses = [| "unpaid"; "paid"; "late" |] and tags = [| "hot"; "cold" ^ String.make 100 'd' |] (* a long text: the ring keeps it by its hash *) and names = [| "ada"; "bob"; "cyd"; "dee" |] in
   let hub = Live.create !v ~tag:!v.group ~durable:!v.group in
   hubr := hub;
   let durable = ref !v.group and pending = ref [] in

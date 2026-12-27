@@ -140,7 +140,8 @@ type hub = {
   mutable tag : int;  (* the newest frame's tag: its last group (server) or its visibility number (local) *)
   mutable durable : int;  (* frames of this tag or below are durable *)
   mutable held : held list;  (* oldest first *)
-  ring : (int * (int * int * Value.t) array) Queue.t;  (* recent frames: last group, facts whose presence changed *)
+  ring : (int * (int * int * Value.t) array) Queue.t;
+      (* recent frames: last group, facts whose presence changed, their long texts by a hash ([brief]) *)
   mutable ring_n : int;
   mutable ring_from : int;  (* the ring holds every change after this group *)
   mutable next : int;
@@ -148,6 +149,12 @@ type hub = {
 }
 
 let ring_max = ref 1_000_000
+
+(* A value as the ring keeps it: a long text by its hash and its length, so that a million recent facts never hold the
+   texts of a million. Two texts of one hash only make a watch that resumes take the whole answer, where it could have
+   been told that nothing changed. *)
+let brief (x : Value.t) =
+  match x with Text s when String.length s > 64 -> Value.Text (Printf.sprintf "%x.%d" (Store.hash s) (String.length s)) | _ -> x
 
 (* for status and the benchmarks *)
 let frames_us = Histogram.create ()
@@ -935,7 +942,7 @@ let frame h ~tag (groups : Group.t list) (v1 : Store.view) =
       let v0 = h.view in
       let changes = net_changes groups in
       (* the ring of recent changes, for watches that resume *)
-      let arr = Array.of_list (List.map fst changes) in
+      let arr = Array.of_list (List.map (fun ((e, p, x), _) -> e, p, brief x) changes) in
       if Array.length arr > 0 then begin
         Queue.push (v1.group, arr) h.ring;
         h.ring_n <- h.ring_n + Array.length arr;
@@ -1071,6 +1078,7 @@ let broken h e at =
 (* does a change of the ring after group [n] touch the question: a fact of one of its patterns' properties that
    matches its constants *)
 let touched_since h (q : Query.t) n =
+  let q = { q with where = List.map (fun (pt : Query.pattern) -> match pt.v with Query.Val y -> { pt with v = Query.Val (brief y) } | _ -> pt) q.where } in
   let hit (e, p, x) =
     List.exists
       (fun (pt : Query.pattern) ->
