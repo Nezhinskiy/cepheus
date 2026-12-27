@@ -586,7 +586,8 @@ let random_value rng (s : schema) p : Value.t =
 
 let debug = match Sys.getenv_opt "EXPR_SEED" with Some s -> int_of_string s | None -> 0
 
-let g17 ?(over = false) ~seeds ~groups () =
+(* [mixed]: rules defined, changed or removed in the groups that write facts *)
+let g17 ?(over = false) ?(mixed = false) ~seeds ~groups () =
   let failed = ref 0 in
   for seed = 1 to seeds do
     if debug = 0 || debug = seed then begin
@@ -597,7 +598,7 @@ let g17 ?(over = false) ~seeds ~groups () =
     let many p = match Schema.find (view db).schema p with Some d -> d.many | None -> false in
     (* one rule gives the one-valued output at most: two would give it two values *)
     let rules = Array.make max_rules None in
-    let define_one i =
+    let made i =
       let name = Printf.sprintf "r%d" i in
       (* an Over property no other rule gives *)
       let gives p (r : rule) = match r.head with Give h -> Rules.head_prop h.p = p | Never -> false in
@@ -613,6 +614,10 @@ let g17 ?(over = false) ~seeds ~groups () =
         | _ -> r
       in
       if debug > 0 then Printf.printf "define %s\n%!" (Rules.to_text r);
+      r
+    in
+    let define_one i =
+      let r = made i in
       match define db [ r ] with
       | Ok _ -> rules.(i) <- Some r
       | Error e -> C.fail "seed %d: rule %s refused: %s (%s)" seed r.name (message e) (Rules.to_text r)
@@ -644,7 +649,24 @@ let g17 ?(over = false) ~seeds ~groups () =
         if debug > 0 then
           Printf.printf "group %d: %s\n%!" g
             (String.concat "; " (List.map (function Add (e, p, x) -> Printf.sprintf "+%d %d %s" e p (Value.to_string x) | Retract (e, p, x) -> Printf.sprintf "-%d %d %s" e p (Value.to_string x) | _ -> "?") ops));
-        match write db ops with
+        let beside =
+          if not (mixed && Rng.int rng 2 = 0) then []
+          else begin
+            let i = Rng.int rng max_rules in
+            if rules.(i) <> None && Rng.int rng 2 = 0 then begin
+              if debug > 0 then Printf.printf "undefine r%d\n%!" i;
+              rules.(i) <- None;
+              C.undefine_ops (view db) [ Printf.sprintf "r%d" i ]
+            end
+            else begin
+              let r = made i in
+              match define_ops (view db) [ r ] with
+              | Ok (l, _) -> rules.(i) <- Some r; l
+              | Error e -> C.fail "seed %d: rule %s refused: %s" seed r.name (message e); []
+            end
+          end
+        in
+        match write db (if Rng.int rng 2 = 0 then ops @ beside else beside @ ops) with
         | Ok _ -> ()
         | Error e -> C.fail "seed %d group %d: refused: %s" seed g (message e)
       end;
@@ -667,6 +689,9 @@ let () =
   section (Printf.sprintf "exprules: G17 with binds (%d seeds)" seeds);
   g17 ~seeds ~groups:20 ();
   section (Printf.sprintf "exprules: over: G17 with Over heads (%d seeds)" (seeds * 2 / 3));
-  g17 ~over:true ~seeds:(seeds * 2 / 3) ~groups:20 ()
+  g17 ~over:true ~seeds:(seeds * 2 / 3) ~groups:20 ();
+  section "exprules: G17, groups that change rules and facts together";
+  g17 ~mixed:true ~seeds ~groups:20 ();
+  g17 ~mixed:true ~over:true ~seeds:(seeds * 2 / 3) ~groups:20 ()
 
 let () = C.finish "exprules"

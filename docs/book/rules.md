@@ -499,6 +499,8 @@ one that removes a rule retracts what only it derived (by B/F: each fact the rul
 both under a change's budget, in that group: a rule change takes effect at one group number, every view before it the
 materialisation under the old rules, every view from it under the new (G19). In a database on the disk the change is
 computed beside the writer and installed as that group ([next section](#changes-of-the-rules-in-the-background)).
+The facts a removed rule gave are looked for in the view before the group, so a group may remove a rule and the facts it
+read together; when it removes the last rule, every derived fact goes.
 
 ## Changes of the rules in the background
 

@@ -1315,6 +1315,10 @@ invalid
 A name that no rule has is no error, and when none has one nothing is written; the name of a property is an `Err` of
 Code `"invalid"`, and nothing is removed. `Undefine(["dl/el"], db)` turns the EL reasoner off.
 
+When no rule is left, every fact the rules derived goes. That is also how a database written by 0.1.0 is put right, if
+it holds derived facts that nothing proves (`Why` says of one that it `has no proof`) or misses some: `Undefine` with
+the names of all its rules, then `Define` with the same rules. Between the two groups, its derived facts are not there.
+
 ## OWL 2 RL
 
 **OWL 2** is the W3C's language of **ontologies**: an ontology says what the words of a domain mean, its **classes**
@@ -1873,7 +1877,8 @@ Lyon 3 Ok({Due: missing, Clear: true})
 - **Links to another database.** A link counts by its number, whatever database it is of. When the links of a field
   hold the numbers of another database's things (`outside = true`: the accounts of a tenant's pages), an account with
   the number of a page left out would go too: name these fields in `outside`, as `outside = [Sheet.By]`, and they stay
-  as they are. A field that was not declared with `outside = true` is `"invalid"` there.
+  as they are, and so does a rule that names an account by its number in one of them. A field that was not declared
+  with `outside = true` is `"invalid"` there.
 - **Then** `rules` and `ops`: what is written of these things in the view is there.
 - It needs the right to read alone. A token with [rights per kind](server.md#rights-g16) that may not read one of the
   facts to take away gets an `Err` of Code `"denied"`. The number of a property or of a rule is `"invalid"`.

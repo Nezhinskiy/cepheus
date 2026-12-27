@@ -141,7 +141,9 @@ Nothing told that a laptop is portable: a laptop is a computer with a battery, a
 reasoner's facts are facts: `Find`, `Get` and `Watch` read them, and they change in the group that changes an axiom
 or a type. The package also gives `dl.Unsatisfiable(db)` (the classes no thing can be in) and `dl.Consistent(db)`;
 `Define(dl.El(), db)` without `dl.Vocabulary` declared is an `Err` of Code `"invalid"`.
-`cepheus.Undefine(["dl/el"], db)` turns the reasoner off: its facts go, the axioms stay.
+`cepheus.Undefine(["dl/el"], db)` turns the reasoner off: its facts go, the axioms stay. A database of an earlier version
+that holds an individual of type `owl:Nothing` may still read as consistent when it is opened: its next write, whatever
+it is, puts `dl.Consistent` right.
 
 ### A loaded document: owl.Mapping
 

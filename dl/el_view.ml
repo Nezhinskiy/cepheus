@@ -60,6 +60,7 @@ type vocab = {
   has_self : int;
   thing : int;
   nothing : int;
+  builtin : int;
   outs : int array;  (* the dl/ outputs' property ids (-1 when not declared) *)
   out_sub : int;
   out_direct : int;
@@ -79,10 +80,16 @@ let find_builtin (v : Store.view) builtin s =
 let vocab_cache : (Schema.t * vocab option) option Atomic.t = Atomic.make None
 
 (* the vocabulary of a view: found again only when its schema is another (a schema is persistent: the same object
-   while no group declares a property or changes a rule; owl:Thing and owl:Nothing, once found, stay) *)
+   while no group declares a property or changes a rule; the two built-in classes are looked up in the view, which may be
+   made without them) *)
+let builtins_hold (v : Store.view) (o : vocab) =
+  List.for_all
+    (fun (e, s) -> match Store.word v (Value.Text s) with Some w -> Store.state v e o.builtin w > 0 | None -> false)
+    [ o.thing, "Thing"; o.nothing, "Nothing" ]
+
 let rec vocab (v : Store.view) =
   match Atomic.get vocab_cache with
-  | Some (sc, Some o) when sc == v.schema -> Some o
+  | Some (sc, Some o) when sc == v.schema && builtins_hold v o -> Some o
   | _ -> let r = vocab_ v in Atomic.set vocab_cache (Some (v.schema, r)); r
 
 and vocab_ (v : Store.view) =
@@ -113,7 +120,7 @@ and vocab_ (v : Store.view) =
             domain = need "owl/Domain"; range = need "owl/Range"; sub_property_of = need "owl/SubPropertyOf";
             equivalent_property = need "owl/EquivalentProperty"; transitive = need "owl/Transitive"; chain_of = need "owl/ChainOf";
             first = need "owl/First"; second = need "owl/Second"; reflexive = p "owl/Reflexive"; has_self = p "owl/HasSelf"; thing;
-            nothing; outs; out_sub = outs.(0); out_direct = outs.(1); out_equiv = outs.(2); out_type = outs.(3);
+            nothing; builtin; outs; out_sub = outs.(0); out_direct = outs.(1); out_equiv = outs.(2); out_type = outs.(3);
             out_direct_type = outs.(4); owl_props; iri = p "rdf/iri"; loader }
       with Not_found -> None)
     | _ -> None)
@@ -682,6 +689,12 @@ let current ?only (v : Store.view) (o : vocab) =
 let tbox_change (o : vocab) (changes : Group.change array) =
   Array.exists (fun (ch : Group.change) -> Hashtbl.mem o.owl_props ch.p && ch.p <> o.type_ && ch.p <> o.same_as && ch.p <> o.different_from) changes
 
+(* is an individual written to be of the empty class: the ontology is inconsistent, by one lookup *)
+let of_nothing (v : Store.view) (o : vocab) =
+  let r = ref false in
+  Store.iter_things v o.type_ o.nothing (fun _ -> r := true);
+  !r
+
 let inconsistent_in (v : Store.view) (o : vocab) = o.out_equiv >= 0 && Store.mem v o.thing o.out_equiv o.nothing
 
 (* the outputs after a group: the view with them, and the changes with theirs appended *)
@@ -689,9 +702,12 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
   let on0 = Schema.has_rules v0.schema && enabled v0 and on = Schema.has_rules v.schema && enabled v in
   if (not on0) && not on then v, changes
   else
-    match vocab v with
+    match (match vocab v with None -> vocab v0 | o -> o) with
     | None -> v, changes
     | Some o ->
+      (* without one of the two built-in classes there is no ontology to reason on: what the reasoner gave goes *)
+      let there v = vocab v <> None in
+      let on = on && there v in
       (* a write of an output is the reasoner's alone *)
       Array.iter
         (fun (ch : Group.change) ->
@@ -709,7 +725,7 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
          or nothing *)
       let plan =
         if not on then `Off
-        else if rules_changed || on0 <> on || tbox_change o changes || inconsistent_in v o then `All
+        else if rules_changed || on0 <> on || (not (there v0)) || tbox_change o changes || inconsistent_in v o || of_nothing v o then `All
         else
           match cached v o with
           | None ->

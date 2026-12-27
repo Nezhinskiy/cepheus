@@ -167,12 +167,20 @@ let rec spread t (v : Store.view) =
     done;
     spread t v
 
-(* the rules of view [v] that name a thing left out, taken away *)
+(* the rules of view [v] that name a thing left out, taken away; the value of a link of [outside] is a number of another
+   database, and names none *)
 let rules t (v : Store.view) =
   let out e = Hashtbl.mem t.hidden e in
   let term = function Query.Thing e | Val (Value.Link e) -> out e | _ -> false in
   let value = function Value.Link e -> out e | _ -> false in
-  let pat (q : Query.pattern) = term q.e || term q.v in
+  let other p =
+    let p =
+      if Rules.is_absent p then snd (Rules.absent_of p) else if Rules.is_every p then Rules.every_of p
+      else if Rules.is_optional p then Rules.optional_of p else Rules.head_prop p
+    in
+    Hashtbl.mem t.outside p
+  in
+  let pat (q : Query.pattern) = term q.e || (term q.v && not (other q.p)) in
   List.iter
     (fun (id, (name, text)) ->
       match Rules.of_text name text with

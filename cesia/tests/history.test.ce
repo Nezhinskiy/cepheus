@@ -301,6 +301,29 @@ defn isViewWithoutLeavesOutside()
   result.IsErr(bad) and bad.Error.Code == "invalid" and text.Contains("desk/Owner names things of this database only", bad.Error.Message)
 end
 
+defn isViewWithoutWhatItsRulesCopied()
+  (** A rule that names the thing left out goes with what it copied from it, not only with what it says of it. *)
+  db = cepheus.Fork(cepheus.Empty, [Item])?
+  n(k) = cepheus.New(k)
+  t = cepheus.Write([cepheus.Add(n(1), Item.Tag, "Secret project"), cepheus.Add(n(2), Item.Fine, n(2))], db)?.Things
+  secret = t[1]
+  seen = t[2]
+  cepheus.Define([cepheus.Rule("copy", 2, (x, a) -> {Where: [[secret, Item.Tag, a], [x, Item.Fine, x]], Then: [x, Item.Tag, a]})], db)?
+  bug.Assert(value.Equal(cepheus.Get(Item, seen, db)?.Tag, ["Secret project"]), "copied in the database")
+  value.Equal(cepheus.Get(Item, seen, cepheus.Suppose(db, without = [secret])?)?.Tag, [])
+end
+
+defn isViewWithoutKeepsRulesOnOutside()
+  (** A rule that names an account of another database by a link of outside stays, whatever thing here has its number. *)
+  db = cepheus.Fork(cepheus.Empty, [Entry], outside = true)?
+  n(k) = cepheus.New(k)
+  secret = cepheus.Write([cepheus.Add(n(1), Entry.Title, "Secret")], db)?.Things[1]
+  mine = cepheus.Write([cepheus.Add(n(1), Entry.By, secret)], db)?.Things[1]
+  cepheus.Define([cepheus.Rule("boss", 1, (x) -> {Where: [[x, Entry.By, secret]], Then: [x, Entry.Title, "by the boss"]})], db)?
+  bug.Assert(cepheus.Get(Entry, mine, cepheus.Suppose(db, without = [secret])?)? == missing, "by default the rule names the thing left out")
+  cepheus.Get(Entry, mine, cepheus.Suppose(db, without = [secret], outside = [Entry.By])?)?.Title == "by the boss"
+end
+
 defn isViewWithoutBounded()
   (** More things than a view is made without: refused by their count. *)
   db = cepheus.Fork(cepheus.Empty, [Page])?

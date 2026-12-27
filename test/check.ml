@@ -787,6 +787,10 @@ let eq_diff ?ptyp (v : Store.view) =
         (match Store.word v x with
          | Some w when Store.state v e p w = 2 && through f <> f -> err "[%d %d %s] is only derived and names a thing that is no representative" e p (Value.to_string x)
          | _ -> ());
+        (* an asserted fact that names one has its rewritten form beside it, which a question on the representative reads *)
+        (let e', p', x' = through f in
+         if through f <> f && not (match Store.word v x' with Some w -> Store.mem v e' p' w | None -> false) then
+           err "[%d %d %s]: not there as [%d %d %s], on its representative" e p (Value.to_string x) e' p' (Value.to_string x'));
         got := F.add (through f) !got
       end)
     (user_facts v);
@@ -1017,3 +1021,11 @@ let expr_model ~(typ : int -> Value.typ) ~(many : int -> bool) (rules : Rules.t 
     if F.equal m m' then m else if n > 200 then (fail "expr_model: no fixpoint in 200 rounds"; m') else fix m' (n + 1)
   in
   fix base 0
+
+(* the operations that take rules away from a view by their names, as Cepheus.undefine writes them, to write beside
+   others in one group *)
+let undefine_ops (v : Store.view) names =
+  List.concat_map
+    (fun (id, (name, text)) ->
+      if List.mem name names then [ Resolve.Retract (id, Schema.p_rule, Value.Text text); Resolve.Retract (id, Schema.p_name, Value.Text name) ] else [])
+    (Schema.rules v.schema)

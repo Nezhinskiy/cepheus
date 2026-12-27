@@ -129,7 +129,20 @@ let expression_types () =
      C.check (has v x e.d.type_ (Link (c e "Disease")) && has v x e.d.type_ (Link (c e "Inflammation"))) "an individual of an intersection is of each of its classes");
   match write e.db [ Add (-1, o.type_, Link o.nothing) ] with
   | Error x -> C.fail "an individual of owl:Nothing: %s" (message x)
-  | Ok _ -> C.check (has (view e.db) o.thing e.d.equivalent_class (Link o.nothing)) "an individual of owl:Nothing: inconsistent"
+  | Ok r ->
+    C.check (has (view e.db) o.thing e.d.equivalent_class (Link o.nothing)) "an individual of owl:Nothing: inconsistent";
+    (* a database an engine before wrote so, its reasoner silent: put right by its next write, whatever it is *)
+    let x = thing r (-1) in
+    ignore (ok (write e.db [ Retract (x, o.type_, Link o.nothing) ]));
+    C.check (not (has (view e.db) o.thing e.d.equivalent_class (Link o.nothing))) "and consistent without it";
+    let v = view e.db in
+    (match Resolve.resolve ~reason:(fun ~v0:_ v changes _ -> v, changes) v ~n:(v.group + 1) ~time:0 ~by:0 ~why:"" [ Add (x, o.type_, Link o.nothing) ] with
+     | Error _ -> C.fail "the fact alone"
+     | Ok (old, _, _) ->
+       C.check (not (has old o.thing e.d.equivalent_class (Link o.nothing))) "written by an engine before: said consistent";
+       let f = fork old in
+       ignore (ok (write f [ Add (c e "Heart", e.site, Link (c e "Organ")) ]));
+       C.check (has (view f) o.thing e.d.equivalent_class (Link o.nothing)) "inconsistent from the next write")
 
 let refusals e =
   let v = view e.db in
@@ -487,7 +500,9 @@ let taxonomy_domains seeds =
   El_tax.chunk := chunk;
   El_tax.parallel_from := from
 
-let random_sequences ?(upper = false) ?(first = 1) seeds =
+(* [mixed]: the reasoner turned on or off, or one of OWL's two built-in classes taken away or written again, in the groups
+   that write facts *)
+let random_sequences ?(upper = false) ?(mixed = false) ?(first = 1) seeds =
   for seed = first to seeds do
     let rng = Random.State.make [| seed |] in
     let db = fork empty in
@@ -534,6 +549,19 @@ let random_sequences ?(upper = false) ?(first = 1) seeds =
     for step = 1 to 25 do
       if step = 8 && not !defined then (defined := true; ignore (define db [ Dl.el d ]));
       let ops = List.init (1 + Random.State.int rng 3) (fun _ -> let e, p, x = fact () in if Random.State.int rng 3 = 0 then Retract (e, p, x) else Add (e, p, x)) in
+      let ops =
+        if not (mixed && Random.State.int rng 3 = 0) then ops
+        else begin
+          let v = view db in
+          let beside =
+            if Random.State.int rng 3 = 0 then
+              (let b = (o.thing, o.builtin, Text "Thing") in let e, p, x = b in if values v e p = [ x ] then [ Retract (e, p, x) ] else [ Add (e, p, x) ])
+            else if El_view.enabled v then C.undefine_ops v [ "dl/el" ]
+            else match define_ops v [ Dl.el d ] with Ok (l, _) -> l | Error e -> failwith (message e)
+          in
+          if Random.State.bool rng then ops @ beside else beside @ ops
+        end
+      in
       (match write db ops with
        | Ok _ -> ()
        | Error e -> if Sys.getenv_opt "EL_DEBUG" <> None then Printf.printf "  step %d refused: %s\n" step (message e));
@@ -552,6 +580,8 @@ let random_sequences ?(upper = false) ?(first = 1) seeds =
           Printf.printf "  up missing: %s\n  up extra: %s\n" (show (C.F.diff want got)) (show (C.F.diff got want))
         end
       end;
+      if mixed && ((not (El_view.enabled v)) || El_view.vocab v = None) then
+        C.check (observed v d = []) "el random seed %d step %d: no reasoner, and facts of its own: %d" seed step (List.length (observed v d));
       if El_view.enabled v then begin
         let want = reference v and got = observed v d in
         if want <> got then begin
@@ -730,4 +760,7 @@ let () =
   (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~first:(int_of_string k) (int_of_string k) | None -> random_sequences seeds);
   section (Printf.sprintf "el: random axioms and an upper rule against from-scratch, %d seeds" seeds);
   (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~upper:true ~first:(int_of_string k) (int_of_string k) | None -> random_sequences ~upper:true seeds);
+  section (Printf.sprintf "el: the reasoner turned on and off beside facts, %d seeds" seeds);
+  random_sequences ~mixed:true seeds;
+  random_sequences ~mixed:true ~upper:true seeds;
   C.finish "el"

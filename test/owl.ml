@@ -382,7 +382,8 @@ let random_sequences seeds =
 (* ---- random equalities: sameAs, functional and inverse functional properties, keys, max cardinality 1, with
    retractions; a refusal must be the meaning's (two values made one, or a constraint broken), and an acceptance too ---- *)
 
-let random_equality seeds =
+(* [mixed]: rules of the library taken away and defined again in the groups that write facts *)
+let random_equality ?(mixed = false) seeds =
   let only = Option.map int_of_string (Sys.getenv_opt "OWL_SEED") in
   for seed = 1 to seeds do
     if only = None || only = Some seed then begin
@@ -423,7 +424,24 @@ let random_equality seeds =
         else List.init (1 + Rng.int g 4) (fun _ -> data ())
       in
       let v0 = view e.db in
-      (match write e.db ops with
+      let lib = Owl.rl e.o in
+      let there = List.map (fun (r : rule) -> r.name) (C.rules_of v0) in
+      let beside, rules =
+        if not (mixed && Rng.int g 2 = 0) then [], C.rules_of v0
+        else begin
+          (* now and then all of them, or all but those that make things the same *)
+          let off =
+            match Rng.int g 8 with
+            | 0 -> there
+            | 1 -> List.filter_map (fun (r : rule) -> if C.same_head r then Some r.name else None) (C.rules_of v0)
+            | _ -> List.filter (fun _ -> Rng.int g 8 = 0) there
+          in
+          let on = List.filter (fun (r : rule) -> (not (List.mem r.name there)) && Rng.int g 2 = 0) lib in
+          (match define_ops v0 on with Ok (l, _) -> l | Error x -> failwith (message x)) @ C.undefine_ops v0 off, on @ List.filter (fun (r : rule) -> not (List.mem r.name off)) (C.rules_of v0)
+        end
+      in
+      if only <> None && beside <> [] then Printf.printf "rules now: %s\n" (String.concat " " (List.map (fun (r : rule) -> r.name) rules));
+      (match write e.db (if Rng.int g 2 = 0 then ops @ beside else beside @ ops) with
        | Ok _ ->
          List.iter (function Add _ as a -> asserted := a :: !asserted | Retract (a, b, x) -> asserted := List.filter (fun y -> y <> Add (a, b, x)) !asserted | _ -> ()) ops
        | Error err ->
@@ -431,8 +449,8 @@ let random_equality seeds =
          let f = ref (C.asserted_facts v0) in
          List.iter (function Add (a, b, x) -> f := F.add (a, b, x) !f | Retract (a, b, x) -> f := F.remove (a, b, x) !f | _ -> ()) ops;
          let bad = ref false in
-         let m, _ = C.least_eq ~ptyp:(ptyp v0) ~bad (C.rules_of v0) !f in
-         C.check (!bad || C.violated (C.rules_of v0) m) "seed %d step %d: refused (%s), but the meaning holds no contradiction" seed step (message err));
+         let m, _ = C.least_eq ~ptyp:(ptyp v0) ~bad rules !f in
+         C.check (!bad || C.violated rules m) "seed %d step %d: refused (%s), but the meaning holds no contradiction" seed step (message err));
       if only <> None then
         Printf.printf "step %d: %s -> %s\n%!" step
           (String.concat " " (List.map (function Add (a, b, x) -> Printf.sprintf "+[%d %d %s]" a b (Value.to_string x) | Retract (a, b, x) -> Printf.sprintf "-[%d %d %s]" a b (Value.to_string x) | _ -> "") ops))
@@ -483,6 +501,104 @@ let storm () =
    | _ -> C.fail "storm past the budget: not refused");
   C.check (group (view e2.db) = group before && Store.count_prop (view e2.db) Schema.p_same = 0) "storm past the budget: nothing applied"
 
+(* one retraction takes a class apart, an asserted fact names one of its members and a member of another class, which
+   stays: the fact is rewritten again, on that class's representative *)
+let rewritten_again () =
+  let e = setup (fork empty) in
+  let o = e.o in
+  ignore (ok (write e.db [ Add (d e 0, o.property, Link e.k); Add (d e 0, o.functional, Bool true) ]));
+  let a = i e 0 and b = i e 1 and x = i e 2 and y = i e 3 and holder = i e 4 and other = i e 5 in
+  ignore (ok (write e.db [ Add (holder, e.k, Link a); Add (holder, e.k, Link b); Add (other, e.k, Link x); Add (other, e.k, Link y); Add (a, e.l, Link x); Add (b, e.l, Link y) ]));
+  exact "two classes" (view e.db);
+  List.iter
+    (fun (h, z) ->
+      let f = fork (view e.db) in
+      ignore (ok (write f [ Retract (h, e.k, Link z) ]));
+      exact (Printf.sprintf "one of two classes taken apart, without %d %d" h z) (view f))
+    [ holder, a; holder, b; other, x; other, y ]
+
+(* the last rule that makes things the same taken away by a group that defines rules with Not and an aggregate, and
+   writes facts: every stratum reads the facts of the classes it took apart *)
+let strata_after_equality seeds =
+  for seed = 1 to seeds do
+    let g = Rng.make (300_000 + seed) in
+    let pick a = a.(Rng.int g (Array.length a)) in
+    let db = fork empty in
+    let ps = Array.of_list (ok (declare db (prop ~many:true "q/name" Ttext :: prop "q/count" Tint :: List.init 7 (fun k -> prop ~many:true (Printf.sprintf "q/l%d" k) Tlink)))) in
+    let r = ok (write db (List.init 7 (fun k -> Add (-(k + 1), ps.(0), Text (string_of_int k))))) in
+    let things = Array.init 7 (fun k -> thing r (-(k + 1))) in
+    let level k = ps.(2 + k) in
+    let at a p b = { e = Var a; p; v = Var b } in
+    let fp = { name = "fp"; vars = 3; where = [ at 0 (level 0) 1; at 0 (level 0) 2 ]; ranges = []; head = Give (at 1 Schema.p_same 2) } in
+    (* level k reads the levels below it, its Nots too *)
+    let rule ~nots k =
+      let body = if Rng.int g 2 = 0 then [ at 0 (level (Rng.int g k)) 1 ] else [ at 0 (level (Rng.int g k)) 2; at 2 (level (Rng.int g (k + 1))) 1 ] in
+      let no = if nots && Rng.int g 3 > 0 then [ at 0 (Rules.absent 0 (level (Rng.int g k))) 1 ] else [] in
+      { name = Printf.sprintf "r%d%b" k nots; vars = (if List.length body = 1 then 2 else 3); where = body @ no; ranges = []; head = Give (if Rng.int g 2 = 0 then at 0 (level k) 1 else at 1 (level k) 0) }
+    in
+    let plain = [ rule ~nots:false 2; rule ~nots:false 3; rule ~nots:false 4 ] in
+    let fact () = pick things, level (Rng.int g 2), Value.Link (pick things) in
+    ignore (ok (write db (List.init 10 (fun _ -> let a, p, x = fact () in Add (a, p, x)))));
+    ignore (ok (define db (fp :: plain)));
+    let v = view db in
+    let what = Printf.sprintf "strata after equality, seed %d" seed in
+    exact (what ^ ": before") v;
+    let told = C.asserted_facts v in
+    let count = { name = "count"; vars = 2; where = [ at 0 (level (2 + Rng.int g 4)) 1 ]; ranges = []; head = Give { e = Var 0; p = Rules.aggregate `Count ps.(1); v = Val (Int 0) } } in
+    let strata = [ rule ~nots:true 5; rule ~nots:true 6; count ] in
+    let facts = List.concat (List.init (Rng.int g 4) (fun _ -> let a, p, x = fact () in if Rng.int g 2 = 0 then [ Add (a, p, x) ] else if F.mem (a, p, x) told then [ Retract (a, p, x) ] else [])) in
+    let defined = match define_ops v strata with Ok (l, _) -> l | Error m -> failwith (message m) in
+    (match write db (facts @ C.undefine_ops v [ "fp" ] @ defined) with
+     | Error m -> C.fail "%s: refused: %s" what (message m)
+     | Ok _ ->
+       let v = view db in
+       let got = C.user_facts v and want = C.perfect (C.rules_of v) (C.asserted_facts v) in
+       C.check (F.equal got want) "%s: %s" what (C.show_diff got want))
+  done
+
+(* one retraction beside a key, whose rule gives [x same x] too: the class of one thing is not taken apart, and the types
+   found by other proofs stay *)
+let key_retraction () =
+  let e = setup (fork empty) in
+  let o = e.o in
+  let restriction = r e 0 and x = i e 0 and y = i e 1 in
+  let facts =
+    [ Add (c e 0, o.has_key, Link e.k); Add (c e 1, o.equivalent_class, Link (c e 5)); Add (c e 2, o.equivalent_class, Link restriction);
+      Add (y, o.type_, Link (c e 4)); Add (x, e.k, Link y); Add (restriction, o.sub_class_of, Link (c e 3)); Add (restriction, o.on_property, Link e.k);
+      Add (restriction, o.some_values_from, Link (c e 3)); Add (c e 4, o.equivalent_class, Link (c e 0)); Add (c e 4, o.intersection_of, Link (c e 2));
+      Add (c e 4, o.intersection_of, Link (c e 5)); Add (c e 5, o.one_of, Link x) ]
+  in
+  ignore (ok (write e.db facts));
+  exact "a key: before" (view e.db);
+  List.iter
+    (function
+      | Add (a, p, v) ->
+        let f = fork (view e.db) in
+        ignore (ok (write f [ Retract (a, p, v) ]));
+        exact (Printf.sprintf "a key: without [%d %d %s]" a p (Value.to_string v)) (view f)
+      | _ -> ())
+    facts
+
+(* a database an engine before left with derived facts too many and too few: its rules undefined, every derived fact is
+   gone; defined again, it is its meaning *)
+let repair () =
+  let e = setup (fork empty) in
+  let o = e.o in
+  let x = i e 0 and y = i e 1 and z = i e 2 in
+  ignore (ok (write e.db [ Add (c e 0, o.sub_class_of, Link (c e 1)); Add (x, o.type_, Link (c e 0)); Add (y, o.same_as, Link z); Add (y, e.tx, Text "y") ]));
+  let v = view e.db in
+  (* the told facts and the rule taken away or written with no reasoning at all *)
+  let deaf ops v = match Resolve.resolve ~reason:(fun ~v0:_ v changes _ -> v, changes) v ~n:(v.group + 1) ~time:0 ~by:0 ~why:"" ops with Ok (v, _, _) -> v | Error _ -> failwith "deaf" in
+  let v = deaf [ Retract (x, o.type_, Link (c e 0)); Retract (y, o.same_as, Link z); Add (i e 3, o.type_, Link (c e 0)) ] v in
+  let f = fork (if group v mod 2 = 0 then C.compact v else v) in
+  let holds v e p x = List.mem x (values v e p) in
+  C.check (holds (view f) x o.type_ (Link (c e 1)) && not (holds (view f) (i e 3) o.type_ (Link (c e 1)))) "a fact too many, a fact missing";
+  let rules = C.rules_of (view f) in
+  ignore (ok (undefine f (List.map (fun (r : rule) -> r.name) rules)));
+  C.check (F.equal (C.user_facts (view f)) (C.asserted_facts (view f)) && Store.count_prop (view f) Schema.p_same = 0) "without rules, the told facts alone";
+  ignore (ok (define f rules));
+  exact "repaired" (view f)
+
 (* owl.Rl() of the Cesia package (cesia/cepheus/owl/owl.ce, read from the repository's root, where tools/test.sh runs)
    names each rule of Owl.rl once, and no other: its Define takes them from this library by name *)
 let cesia_names () =
@@ -522,8 +638,15 @@ let () =
   Reason.specialise := true;
   section (Printf.sprintf "owl: random equalities, %d seeds" seeds);
   random_equality seeds;
+  section "owl: random equalities, groups that change rules and facts together";
+  random_equality ~mixed:true (seeds / 4);
   section "owl: an equality storm";
   storm ();
+  section "owl: a retraction beside a key; a database of an engine before, put right";
+  key_retraction ();
+  rewritten_again ();
+  strata_after_equality (4 * seeds);
+  repair ();
   section "owl: the Cesia package names the library's rules";
   cesia_names ();
   C.finish "owl"

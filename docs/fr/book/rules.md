@@ -558,7 +558,9 @@ fait que donnait la règle est vérifié pour une autre preuve), les deux dans l
 dans ce groupe : un changement de règle prend effet à un seul numéro de groupe, chaque vue d'avant lui étant la
 materialisation (l'ensemble des faits dérivés tenus par la base) sous les anciennes règles, chaque vue à partir de lui
 sous les nouvelles (G19). Dans une base sur le disque, le changement est calculé à côté du writer et installé comme ce
-groupe ([section suivante](#les-changements-des-règles-en-arrière-plan)).
+groupe ([section suivante](#les-changements-des-règles-en-arrière-plan)). Les faits que donnait une règle retirée sont
+cherchés dans la vue d'avant le groupe : un groupe peut donc retirer ensemble une règle et les faits qu'elle lisait ;
+quand il retire la dernière règle, tous les faits dérivés partent.
 
 ## Les changements des règles en arrière-plan
 

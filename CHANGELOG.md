@@ -27,7 +27,14 @@ For Celestial's knowledge tool:
   `Undefine(names, db)` removes rules.
 - `Suppose(db, without = things)`: a view in which nothing is said of these things; `outside = [fields]` keeps the links
   that hold the numbers of another database's things.
-- The EL reasoner reads an individual whose type is an intersection or `owl:Nothing`, which it refused or passed over.
+- The EL reasoner reads an individual whose type is an intersection or `owl:Nothing`, which it refused or passed over. A
+  database that already holds one of type `owl:Nothing` is found inconsistent at its next write.
+- Four wrong results of the rules are fixed: a group that removed a rule and facts it read left what the rule had given;
+  removing the last rule that makes things the same left them merged; a retraction beside a key or a functional
+  property (`owl/prp-key`, `owl/prp-fp`…) could take away derived facts that still had a proof; and one that took a
+  class of same things apart could leave a fact between it and another class unread by the rules. A database written
+  before may hold such facts, or miss some, and stays so until its rules are all removed and defined again:
+  `Undefine(names, db)` then `Define(rules, db)`.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin

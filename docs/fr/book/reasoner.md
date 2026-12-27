@@ -156,7 +156,8 @@ un transportable est exactement cela. Les faits du reasoner sont des faits : `Fi
 changent dans le groupe qui change un axiome ou un type. Le package donne aussi `dl.Unsatisfiable(db)` (les classes
 où aucune chose ne peut être) et `dl.Consistent(db)` ; `Define(dl.El(), db)` sans `dl.Vocabulary` déclaré est un
 `Err` de Code `"invalid"`. `cepheus.Undefine(["dl/el"], db)` arrête le reasoner : ses faits partent, les axiomes
-restent.
+restent. Une base d'une version d'avant qui tient un individu de type `owl:Nothing` peut encore se lire comme cohérente
+à son ouverture : sa prochaine écriture, quelle qu'elle soit, remet `dl.Consistent` en ordre.
 
 ### Un document chargé : owl.Mapping
 

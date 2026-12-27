@@ -851,13 +851,16 @@ let show_op = function
    unfolded run's, exactly (Reason.specialise) *)
 let outcomes : (int * int * bool, bool * F.t) Hashtbl.t = Hashtbl.create 4096
 let compare_paths = ref false
+let mixed_groups = ref 0
 
 (* [durable]: the sequences on a database on the disk, written through its threaded writer: each change of the rules
    takes the background path (Engine), and must decide and leave exactly what the model says, as a fork does (G8) *)
 (* [adds]: the groups are additions only, of 2 to 7 facts, now and then about new things (the path of loads when
    Resolve.large_min is small: Reason.bulk on its sorted prefix); [plain]: rules without Not, aggregates or Never (the
    rules that path takes) *)
-let random_sequences ?(durable = false) ?(adds = false) ?(plain = false) ~seeds ~groups ~merges () =
+(* [mixed]: one group in three changes rules and facts together (a rule defined, changed or removed beside what it reads
+   or gives), as a program's transaction, a Revert of several groups or a view without some things does *)
+let random_sequences ?(durable = false) ?(adds = false) ?(plain = false) ?(mixed = false) ~seeds ~groups ~merges () =
   let progress = Sys.getenv_opt "RULES_PROGRESS" <> None in
   for seed = (if debug > 0 then debug else 1) to (if debug > 0 then debug else seeds) do
     if progress then begin
@@ -1071,6 +1074,27 @@ let random_sequences ?(durable = false) ?(adds = false) ?(plain = false) ~seeds 
            let rl = List.nth rules (Rng.int r (List.length rules)) in
            if seed = debug then Printf.printf "g%d undefine %s\n" g rl.name;
            ignore (ok (undefine !db [ rl.name ])))
+       | _ when mixed && Rng.int r 3 = 0 ->
+         let gone = List.filter (fun _ -> Rng.int r 3 = 0) rules in
+         let fresh = List.filter_map (fun _ -> gen_rule (Rng.int r 5)) (List.init (Rng.int r 3) Fun.id) in
+         let fresh = List.filteri (fun i (x : rule) -> not (List.exists (fun (y : rule) -> y.name = x.name) (List.filteri (fun j _ -> j < i) fresh))) fresh in
+         let gone = List.filter (fun (x : rule) -> not (List.exists (fun (y : rule) -> y.name = x.name) fresh)) gone in
+         let undone = C.undefine_ops v (List.map (fun (x : rule) -> x.name) gone) in
+         let defs = match define_ops v fresh with Ok (l, _) -> l | Error _ -> [] in
+         let data =
+           List.concat
+             (List.init (1 + Rng.int r 5) (fun _ ->
+                  if Rng.int r 2 = 0 && not (F.is_empty e_old) then (let e, p, x = List.nth (F.elements e_old) (Rng.int r (F.cardinal e_old)) in [ Retract (e, p, x) ])
+                  else let e, p, x = random_fact () in [ Add (e, p, x) ]))
+         in
+         let ops = match Rng.int r 3 with 0 -> data @ undone @ defs | 1 -> undone @ defs @ data | _ -> undone @ data @ defs in
+         if seed = debug then
+           Printf.printf "g%d write %s; undefine %s; define %s\n" g (String.concat " " (List.map show_op data)) (String.concat " " (List.map (fun (x : rule) -> x.name) gone))
+             (String.concat "; " (List.map (fun (x : rule) -> x.name ^ " " ^ Rules.to_text x) fresh));
+         (match write !db ops with
+          | Ok _ -> incr mixed_groups
+          | Error (Invalid _) -> ()
+          | Error e -> C.fail "seed %d: %s" seed (message e))
        | _ when adds -> (
          (* additions only, some about new things (temporary ids, numbered from next_e in order of first use, the
             thing of an operation before its link's target, as Resolve numbers them) *)
@@ -1118,7 +1142,7 @@ let random_sequences ?(durable = false) ?(adds = false) ?(plain = false) ~seeds 
            ops;
          let bad = ref false in
          let m' = C.perfect ~ptyp ~bad rules !ea in
-         let want_refused = !refused || violated rules m' || !bad in
+         let want_refused = !refused || violated rules m' || !bad || two_values m' in
          if seed = debug then Printf.printf "g%d write %s\n" g (String.concat " " (List.map show_op ops));
          match write !db ops with
          | Ok _ -> C.check (not want_refused) "seed %d group %d: accepted, expected refused" seed g
@@ -1133,7 +1157,7 @@ let random_sequences ?(durable = false) ?(adds = false) ?(plain = false) ~seeds 
          match Hashtbl.find_opt outcomes key with
          | Some (_, f) -> C.check (F.equal f got) "seed %d group %d: the rules as written give the unfolded run's view: %s" seed g (C.show_diff f got)
          | None -> ()
-       else if not adds then Hashtbl.replace outcomes key (true, snd here));
+       else if not (adds || mixed) then Hashtbl.replace outcomes key (true, snd here));
       let want = C.perfect ~ptyp rules asserted in
       C.check (F.equal got want) "seed %d group %d: G17, the view is the perfect model: %s" seed g (if F.equal got want then "" else C.show_diff got want);
       C.check (not (violated rules got)) "seed %d group %d: G18, no constraint broken" seed g;
@@ -1154,9 +1178,20 @@ let random_sequences ?(durable = false) ?(adds = false) ?(plain = false) ~seeds 
     end
   done
 
+(* RULES_MIXED: these alone *)
+let mixed_sequences () =
+  section "G17: groups that change rules and facts together, on forks, against the least model from scratch";
+  random_sequences ~mixed:true ~seeds:150 ~groups:30 ~merges:false ();
+  random_sequences ~mixed:true ~plain:true ~seeds:100 ~groups:30 ~merges:true ();
+  section "G8, G17: the same on the disk";
+  random_sequences ~mixed:true ~durable:true ~seeds:15 ~groups:25 ~merges:false ();
+  C.check (!mixed_groups > 1000) "mixed groups written: %d" !mixed_groups
+
 let () =
   (* the runs' pages of the merged views in a small cache, as the other tests have them *)
   Pages.set_capacity (32 lsl 20);
+  mixed_sequences ();
+  if Sys.getenv_opt "RULES_MIXED" <> None then (C.finish "reasoning, mixed groups"; exit 0);
   section "G17, G18, G20: random rules and writes on forks, against the least model from scratch";
   let seeds = match Sys.getenv_opt "RULES_SEEDS" with Some s -> int_of_string s | None -> 60 in
   random_sequences ~seeds ~groups:60 ~merges:false ();

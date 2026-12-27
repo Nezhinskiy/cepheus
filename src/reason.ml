@@ -40,6 +40,7 @@ module S = struct
   let[@inline never] iter_things v p w f = Store.iter_things v p w f
   let[@inline never] iter_values_st v e p f = Store.iter_values_st v e p f
   let[@inline never] iter_prop v p f = Store.iter_prop v p f
+  let[@inline never] iter_derived v p f = Store.iter_derived v p f
   let[@inline never] count_values v e p = Store.count_values v e p
   let[@inline never] iter_facts v e f = Store.iter_facts v e f
 end
@@ -1607,7 +1608,7 @@ let [@inline never] find_modules ?(plain = fun _ -> true) ?dep (v : Store.view) 
   in
   Array.of_list modules, in_module
 
-let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) ~key ~(src : Rules.t array) ~(ids : int array) ~(bad_head : string array) ~spec =
+let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) ?(eq = false) (v : Store.view) ~key ~(src : Rules.t array) ~(ids : int array) ~(bad_head : string array) ~spec =
   let np = Schema.count v.schema in
   let shapes = Array.map Rules.split src in
   let rules = Array.map (fun (sh : Rules.shape) -> sh.pos) shapes in
@@ -1671,7 +1672,8 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) 
   (* a variable property reads or gives every property; the relations a program is unfolded on are read by its
      generic rules; with equality, every fact may be rewritten (a fact of any property that names a member of a class
      is read by the rewriting): every property is read *)
-  if Array.exists (fun (r : Rules.t) -> match r.head with Give h -> h.p = Schema.p_same | Never -> false) rules then all := !all lor 1;
+  let eq = eq || Array.exists (fun (r : Rules.t) -> match r.head with Give h -> h.p = Schema.p_same | Never -> false) rules in
+  if eq then all := !all lor 1;
   if !all <> 0 then Bytes.iteri (fun p c -> Bytes.set reads p (Char.chr (Char.code c lor !all))) reads;
   Array.iter (fun p -> mark p 1) also_reads;
   Array.iter (fun (p, _) -> mark p 1) lists;
@@ -1680,7 +1682,6 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) (v : Store.view) 
   let plain ri = nots.(ri) = [||] && aggs.(ri) = None && not (Rules.has_exprs src.(ri)) in
   let dep = Array.mapi (fun i (r : Rules.t) -> { r with where = Array.to_list natoms.(i) }) rules in
   let same_head ri = match rules.(ri).head with Give h -> h.p = Schema.p_same | Never -> false in
-  let eq = Array.exists Fun.id (Array.init nr same_head) in
   let cthings = Hashtbl.create 8 in
   Array.iter
     (fun (r : Rules.t) ->
@@ -1903,11 +1904,12 @@ let [@inline never] list_facts (v : Store.view) =
   in
   Array.of_list (List.map (fun p -> p, list_of v p) ps)
 
-(* the generic program: the rules as written, their templates unfolded *)
-let [@inline never] make_gen (v : Store.view) =
+(* the generic program: the rules as written, their templates unfolded; [eq]: with the machinery of equality though no
+   rule makes things the same (any more: [run_]) *)
+let [@inline never] make_gen ?eq (v : Store.view) =
   let parsed = written v in
   let rules = Array.of_list (List.map snd parsed) and ids = Array.of_list (List.map fst parsed) in
-  build ~lists:(list_facts v) v ~key:(Schema.rules_key v.schema) ~src:rules ~ids ~bad_head:(Array.make (Array.length rules) "") ~spec:None
+  build ~lists:(list_facts v) ?eq v ~key:(Schema.rules_key v.schema) ~src:rules ~ids ~bad_head:(Array.make (Array.length rules) "") ~spec:None
 
 (* do a view's lists hold the facts the program's templates were unfolded on: by identity first, else by the facts *)
 let [@inline never] lists_hold (prog : program) (v : Store.view) =
@@ -4033,29 +4035,33 @@ let [@inline never] explode c f0 r =
     let ws = c.ws in
     let ms = ref [] in
     iter_in c Schema.p_same r (fun y -> if rep_of c y = r then ms := y :: !ms);
-    List.iter
-      (fun y ->
-        let id = intern c y Schema.p_same r in
-        if now ws id > 0 then (set_now ws id 0; set_mark ws id 4; count_derived c (-1));
-        set_rep c y y)
-      !ms;
-    let ts = Hashtbl.create 8 in
-    Hashtbl.replace ts r ();
-    let gone = ref [] in
-    facts_naming c ts (fun e p w st -> if st = 2 then gone := intern c e p w :: !gone);
-    List.iter
-      (fun x ->
-        if not (has ws x 4) then begin
-          check_frozen c (fp ws x) (fw ws x);
-          set_mark ws x 4;
-          set_now ws x 2;
-          run_all f0 (fe ws x) (fp ws x) (fw ws x);
-          set_now ws x 0;
-          count_derived c (-1)
-        end)
-      !gone;
-    List.iter (fun y -> Hashtbl.replace ts y ()) !ms;
-    facts_naming c ts (fun e p w st -> if st = 1 then c.refill <- intern c e p w :: c.refill)
+    (* a thing alone in its class (a key or a functional property gives [x same x] too) has nothing to take apart: its
+       facts go or stay by their own proofs, some of them found already *)
+    if !ms <> [] then begin
+      List.iter
+        (fun y ->
+          let id = intern c y Schema.p_same r in
+          if now ws id > 0 then (set_now ws id 0; set_mark ws id 4; count_derived c (-1));
+          set_rep c y y)
+        !ms;
+      let ts = Hashtbl.create 8 in
+      Hashtbl.replace ts r ();
+      let gone = ref [] in
+      facts_naming c ts (fun e p w st -> if st = 2 then gone := intern c e p w :: !gone);
+      List.iter
+        (fun x ->
+          if not (has ws x 4) then begin
+            check_frozen c (fp ws x) (fw ws x);
+            set_mark ws x 4;
+            set_now ws x 2;
+            run_all f0 (fe ws x) (fp ws x) (fw ws x);
+            set_now ws x 0;
+            count_derived c (-1)
+          end)
+        !gone;
+      List.iter (fun y -> Hashtbl.replace ts y ()) !ms;
+      facts_naming c ts (fun e p w st -> if st = 1 then c.refill <- intern c e p w :: c.refill)
+    end
   end
 
 let [@inline never] backward_forward c s (cands : int list) =
@@ -4676,6 +4682,10 @@ and run_ ?(background = false) ?limit ?(stop = never) ?apart ~enforce ~(v0 : Sto
       end
     in
     let same = same_key && removed = [] && added_idx = [] in
+    (* the last rule that makes things the same taken away: the classes it made are taken apart by a program that still
+       reads equality, made for this group alone *)
+    let gives_same (r : Rules.t) = match r.head with Give h -> h.p = Schema.p_same | Never -> false in
+    let gen = if (not gen.eq) && removed <> [] && S.count_prop v0 Schema.p_same > 0 then make_gen ~eq:true v else gen in
     if (not same) && background () then raise Background;
     let prog =
       if not same then gen
@@ -4786,30 +4796,45 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
               | _ -> ()
             end)
           changes;
-        (* the facts a removed rule gave: each loses a derivation; an aggregate's, every fact of its property *)
-        List.iter
-          (fun (r : Rules.t) ->
-            (
-              let sh = Rules.split r in
-              match sh.pos.head with
-              | Never -> ()
-              | Give h when h.p = Schema.p_same ->
-                (* a removed equality: the classes its instances made are derived again *)
-                if c.eqon then instances c ~extra:r (-1) (fun pl -> c.boom <- rep_of c pl.he :: c.boom)
-              | Give h when sh.agg <> None ->
-                if Schema.find c.v.schema h.p <> None then iter_all c h.p (fun e w -> cands := intern c e h.p w :: !cands)
-              | Give h ->
-                (* a removed rule over properties that are gone has no instance *)
-                if List.for_all (fun (a : Query.pattern) -> a.p < 0 || Schema.find c.v.schema a.p <> None) sh.pos.where
-                   && (h.p < 0 || Schema.find c.v.schema h.p <> None)
-                then
-                  instances c ~extra:r (-1) (fun pl ->
-                      if pl.hok then begin
-                        let x = find ws pl.he pl.hp pl.hw in
-                        if x >= 0 then cands := x :: !cands
-                        else if S.state c.v pl.he pl.hp pl.hw = 2 then cands := add ws pl.he pl.hp pl.hw 2 :: !cands
-                      end)))
-          removed;
+        (* the facts a removed rule gave: each loses a derivation; an aggregate's, every fact of its property. Its
+           instances are those of the state before the group, which made them: the group may take away what its body
+           read, or write what its Not found absent, beside the rule (a transaction, a Revert, a view without some
+           things), and no other rule may read that *)
+        if removed <> [] then
+          with_ctx ~prog:(fst (programs v0)) v0 (fun b ->
+              b.stop <- stop;
+              List.iter
+                (fun (r : Rules.t) ->
+                  let sh = Rules.split r in
+                  match sh.pos.head with
+                  | Never -> ()
+                  | Give h when h.p = Schema.p_same ->
+                    (* a removed equality: the classes its instances made are derived again *)
+                    if c.eqon then instances b ~extra:r (-1) (fun pl -> c.boom <- rep_of c pl.he :: c.boom)
+                  | Give h when sh.agg <> None ->
+                    if Schema.find c.v.schema h.p <> None then iter_all c h.p (fun e w -> cands := intern c e h.p w :: !cands)
+                  | Give h ->
+                    (* a rule over properties that were gone before had no instance *)
+                    if List.for_all (fun (a : Query.pattern) -> a.p < 0 || Schema.find v0.schema a.p <> None) sh.pos.where
+                       && (h.p < 0 || Schema.find c.v.schema h.p <> None)
+                    then
+                      instances b ~extra:r (-1) (fun pl ->
+                          if pl.hok then begin
+                            let x = find ws pl.he pl.hp pl.hw in
+                            if x >= 0 then cands := x :: !cands
+                            else if S.state c.v pl.he pl.hp pl.hw = 2 then cands := add ws pl.he pl.hp pl.hw 2 :: !cands
+                          end))
+                removed);
+        (* no rule left: every derived fact goes (the EL reasoner's aside, which is no rule of these), and every class is
+           taken apart. By the instances above those are already all of them; an engine before this one could leave
+           derived facts without a proof, or miss some: its databases are put right by undefining their rules and
+           defining them again *)
+        if removed <> [] && Array.length prog.src = 0 then
+          for p = 0 to Schema.count v.schema - 1 do
+            if p = Schema.p_same then (if c.eqon then S.iter_derived c.v p (fun _ w -> c.boom <- rep_of c w :: c.boom))
+            else if not (El_hook.is_output c.v p) then
+              S.iter_derived c.v p (fun e w -> if find ws e p w < 0 then cands := add ws e p w 2 :: !cands)
+          done;
         let cands = List.rev !cands in
         (* with strata, a candidate no rule gives (any more: a removed rule's) and not asserted is gone before the
            strata, so that their aggregates and Nots read it absent. First, as B/F does, the instances each takes away,
@@ -4880,9 +4905,20 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
             prog.modules;
           (* round 0: the group's asserted additions; with strata, every fact the group made present so far (the
              lower strata's, this stratum's aggregates'), their rounds set to 0 *)
-          (* the asserted facts of the classes taken apart: round 0 too *)
-          List.iter (fun x -> if now ws x = 1 && round ws x <> 0 then (set_round ws x 0; first := x :: !first)) c.refill;
-          c.refill <- [];
+          (* the asserted facts of the classes taken apart: round 0 too, in every stratum; one that still names a member
+             of another class, by its rewriting, as an addition is *)
+          List.iter
+            (fun x ->
+              if now ws x = 1 then begin
+                let e = fe ws x and p = fp ws x and w = fw ws x in
+                let e' = rep_of c e and w' = if ptype c.v p = link_code then rep_of c w else w in
+                if e' <> e || w' <> w then emit_fact c (-1) e' p w' 1
+                else if round ws x <> 0 then (set_round ws x 0; first := x :: !first)
+              end)
+            c.refill;
+          let refilled = Hashtbl.create 8 in
+          if prog.stratified then List.iter (fun x -> if now ws x = 1 && round ws x = 0 then Hashtbl.replace refilled x ()) c.refill
+          else c.refill <- [];
           let first =
             if not prog.stratified then List.rev !first
             else begin
@@ -4891,7 +4927,7 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
                  a join reads them at any position *)
               let l = ref [] in
               for x = ws.n - 1 downto 0 do
-                if now ws x > 0 then if old ws x = 0 then (set_round ws x 0; l := x :: !l) else if round ws x >= 0 then set_round ws x (-1)
+                if now ws x > 0 then if old ws x = 0 || Hashtbl.mem refilled x then (set_round ws x 0; l := x :: !l) else if round ws x >= 0 then set_round ws x (-1)
               done;
               !l
             end

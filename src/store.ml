@@ -2320,6 +2320,19 @@ let[@inline never] state v e p w =
   | Some td -> (match PW.find_opt (p, w) td.tf with Some st -> state_of_entry st | None -> runs_state v e p w)
   | None -> runs_state v e p w
 
+(* the facts of p only derived, each once: the rows read with their flags, a lookup for those that carry it *)
+let iter_derived v p f =
+  let rs = v.runs in
+  let pd = IM.find_opt p v.delta.dav in
+  let in_delta e w = match pd with Some pd -> (match VM.find_opt w pd.pm with Some vd -> IM.mem e vd.vm | None -> false) | None -> false in
+  for j = 0 to Array.length rs - 1 do
+    base_iter_pf rs.(j).a p (fun e w derived ->
+        if derived && shown v j e p w && (not (in_delta e w)) && state v e p w = 2 then f e w)
+  done;
+  Option.iter
+    (fun pd -> VM.iter (fun w vd -> IM.iter (fun e _ -> if state v e p w = 2 then f e w) vd.vm) pd.pm)
+    pd
+
 (* exact counts: each run's rows minus its retractions, and the delta's net counts *)
 let count_values v e p =
   let rs = v.runs in

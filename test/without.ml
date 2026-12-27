@@ -26,6 +26,54 @@ let holds (v : view) (o : Owl.t) dl =
     | _, Link t -> has e p t
     | _, x -> (match Store.word v x with Some w -> Store.state v (Query.rep v e) p w > 0 | None -> false)
 
+(* the view against a database of only what is left in it, its rules and its told facts: once every rule is taken away
+   (and the reasoner's), no derived fact is left; once they are defined again over the told facts, the same facts, each
+   told or derived as before. And every derived fact of the view has a proof (the first [proofs] of them) *)
+let alone what ?(proofs = max_int) (w : view) =
+  let states v =
+    let l = ref [] in
+    for e = 0 to Store.max_thing v do
+      Store.iter_facts v e (fun p x -> if not (p = Schema.p_rule || p = Schema.p_name) then l := (e, p, x, Store.state v e p x) :: !l)
+    done;
+    List.sort compare !l
+  in
+  let held = states w in
+  let show l = String.concat " " (List.filteri (fun i _ -> i < 6) (List.map (fun (e, p, x, s) -> Printf.sprintf "[%d %s %d]%d" e (match Schema.find w.schema p with Some d -> d.name | None -> string_of_int p) x s) l)) in
+  let n = ref 0 in
+  List.iter
+    (fun (e, p, x, s) ->
+      if s = 2 && !n < proofs then begin
+        incr n;
+        match Schema.find w.schema p with
+        | None -> ()
+        | Some d -> (
+          (* cepheus/same as it is held: why reads its thing as its representative *)
+          match if p = Schema.p_same then Reason.why w e p x else why w e p (Store.value w d.typ x) with
+          | Some (By _) -> ()
+          | _ | (exception _) -> C.fail "%s: no proof of %s" what (show [ (e, p, x, s) ]))
+      end)
+    held;
+  let rules = C.rules_of w in
+  if rules <> [] then begin
+    let f = fork w in
+    ignore (ok (undefine f (List.map (fun (r : rule) -> r.name) rules)));
+    let left = List.filter (fun (_, _, _, s) -> s = 2) (states (view f)) in
+    C.check (left = []) "%s: without its rules, derived facts stay: %s" what (show left);
+    match define f rules with
+    | Error e -> C.fail "%s: its rules over what is left: %s" what (message e)
+    | Ok _ ->
+      let anew = states (view f) in
+      (* which thing of a class stands for it depends on the way there: then each is compared with the meaning *)
+      let meant v =
+        let ptyp p = Option.map (fun (d : prop) -> d.typ) (describe v p) in
+        snd (C.eq_diff ~ptyp v) = []
+      in
+      let classes = List.filter (fun (_, p, _, _) -> p = Schema.p_same) in
+      if anew <> held && not (classes anew <> classes held && meant w && meant (view f)) then
+        C.fail "%s: not the database of what is left\n  more: %s\n  less: %s" what (show (List.filter (fun x -> not (List.mem x anew)) held)) (show (List.filter (fun x -> not (List.mem x held)) anew))
+      else incr C.checks
+  end
+
 let seen = ref 0 and lost = ref 0 and views = ref 0
 
 let compare_views what db (o : Owl.t) dl things =
@@ -52,7 +100,8 @@ let compare_views what db (o : Owl.t) dl things =
             if (not (direct p)) && not (holds e p x) then bad := Printf.sprintf "[%d %s %s]" e d.name (Value.to_string x) :: !bad)
     done;
     C.check (!bad = []) "%s without %s: the view says %s" what (show things) (String.concat " " !bad);
-    C.check (not !named) "%s without %s: one of them is named" what (show things)
+    C.check (not !named) "%s without %s: one of them is named" what (show things);
+    alone (Printf.sprintf "%s without %s" what (show things)) ~proofs:12 w
 
 (* the things left out: one, then some, of those given; and once any thing of the database, a blank node or a list's
    cell among them *)
@@ -178,6 +227,75 @@ let written ~el seed =
     | Error _ -> incr refused
     | Ok rc -> each r db o dl what (List.filter_map (fun k -> List.assoc_opt (-1 - k) rc.things) (List.init 17 Fun.id))
 
+(* ---- programs of several strata, some of whose rules name things ---- *)
+
+(* the rules of a view that name none of [things] (their numbers under a property of [outside] are others') *)
+let rules_left (v : view) things outside =
+  List.filter
+    (fun (r : rule) ->
+      let term = function Thing e | Val (Link e) -> List.mem e things | _ -> false in
+      let pat (q : pattern) =
+        let p = if Rules.is_absent q.p then snd (Rules.absent_of q.p) else q.p in
+        term q.e || (term q.v && not (List.mem p outside))
+      in
+      not (List.exists pat r.where || match r.head with Give h -> pat h | Never -> false))
+    (C.rules_of v)
+
+let programs seed =
+  let r = Rng.make (200_000 + seed) in
+  let db = fork empty in
+  let pick a = a.(Rng.int r (Array.length a)) in
+  let ps = Array.of_list (ok (declare db (prop ~many:true "p/title" Ttext :: List.init 8 (fun k -> prop ~many:true (Printf.sprintf "p/l%d" k) Tlink) @ [ prop "p/count" Tint; prop ~many:true "p/by" Tlink ]))) in
+  let title = ps.(0) and count = ps.(9) and by = ps.(10) in
+  ignore (ok (write db [ Add (by, Schema.p_outside, Bool true) ]));
+  (* level k reads the levels below it and itself, its Nots the levels below: 1 and 2 are told *)
+  let level k = ps.(1 + k) in
+  let rc = ok (write db (List.init 8 (fun k -> Add (-(k + 1), title, Text (Printf.sprintf "t%d" (k mod 5)))))) in
+  let things = Array.init 8 (fun k -> thing rc (-(k + 1))) in
+  let rule k =
+    let named () = Rng.int r 4 = 0 in
+    let v n = if named () then Thing (pick things) else Var n in
+    let first = { e = Var 0; p = level (Rng.int r k); v = Var 1 } in
+    let second = match Rng.int r 5 with
+      | 0 -> [ { e = Var 0; p = title; v = Val (Text (Printf.sprintf "t%d" (Rng.int r 5))) } ]
+      | 1 -> [ { e = Var 0; p = by; v = v 1 } ]
+      | 2 -> [ { e = v 1; p = level (Rng.int r (k + 1)); v = v 0 } ]
+      | _ -> []
+    in
+    let nots = if Rng.int r 2 = 0 then [ { e = v 0; p = Rules.absent 0 (if Rng.int r 5 = 0 then by else level (Rng.int r k)); v = v 1 } ] else [] in
+    { name = Printf.sprintf "r%d-%d" k (Rng.int r 3); vars = 2; where = (first :: second) @ nots; ranges = [];
+      head = Give { e = v 0; p = level k; v = v 1 } }
+  in
+  let rules = List.concat (List.init 6 (fun i -> List.init (1 + Rng.int r 2) (fun _ -> rule (2 + i)))) in
+  let rules = List.sort_uniq (fun (a : rule) (b : rule) -> compare a.name b.name) rules in
+  let counts = { name = "count"; vars = 2; where = [ { e = Var 0; p = level (2 + Rng.int r 6); v = Var 1 } ]; ranges = [];
+                 head = Give { e = Var 0; p = Rules.aggregate `Count count; v = Val (Int 0) } } in
+  let told () = List.init 24 (fun _ -> Resolve.Add (pick things, (if Rng.int r 5 = 0 then by else level (Rng.int r (if Rng.int r 4 = 0 then 8 else 2))), Link (pick things))) in
+  let what = Printf.sprintf "seed %d (program)" seed in
+  ignore (ok (write db (told ())));
+  match define db (counts :: rules) with
+  | Error e -> C.fail "%s: %s" what (message e)
+  | Ok _ ->
+    ignore (ok (write db (told ())));
+    let v = view db in
+    List.iter
+      (fun outside ->
+        let things = List.sort_uniq compare (List.init (1 + Rng.int r 3) (fun _ -> pick things)) in
+        let what = Printf.sprintf "%s without %s%s" what (String.concat " " (List.map string_of_int things)) (if outside = [] then "" else " (outside)") in
+        match without ~outside v things with
+        | Error e -> C.fail "%s: refused: %s" what (message e)
+        | Ok w ->
+          incr views;
+          (* against the model: the told facts that name none of them, under the rules that name none of them *)
+          let told = C.F.filter (fun (e, p, x) -> not (List.mem e things || (match x with Value.Link t -> List.mem t things && not (List.mem p outside) | _ -> false))) (C.asserted_facts v) in
+          let left = rules_left v things outside in
+          let by_name l = List.sort compare (List.map (fun (r : rule) -> r.name) l) in
+          C.check (by_name (C.rules_of w) = by_name left) "%s: its rules: %s, not %s" what (String.concat " " (by_name (C.rules_of w))) (String.concat " " (by_name left));
+          let want = C.perfect left told and got = C.user_facts w in
+          C.check (C.F.equal got want) "%s: %s" what (C.show_diff got want);
+          alone what w)
+      [ []; []; [ by ] ]
+
 let () =
   let seeds = try int_of_string Sys.argv.(1) with _ -> 400 in
   let first, last = match Sys.getenv_opt "WITHOUT_SEED" with Some k -> int_of_string k, int_of_string k | None -> 1, seeds in
@@ -186,6 +304,8 @@ let () =
   run "Turtle, the mapping and OWL 2 RL" (loaded ~el:false);
   run "facts, parts given by rules, the EL reasoner" (written ~el:true);
   run "facts, parts given by rules, OWL 2 RL" (written ~el:false);
+  section (Printf.sprintf "without: programs of several strata, seeds %d to %d: the model of what is left, each fact with its proof" first last);
+  for k = first to last do programs k done;
   Printf.printf "  %d views, %d facts in them, %d gone; %d ontologies refused by a contradiction\n%!" !views !seen !lost !refused;
   C.check (!views > 0 && !seen > 0 && !lost > 0) "the views hold facts, and lost some";
   C.finish "without"

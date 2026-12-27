@@ -1422,6 +1422,11 @@ invalid
 Un nom qu'aucune règle ne porte n'est pas une erreur, et quand aucun n'est celui d'une règle, rien n'est écrit ; le nom
 d'une propriété est un `Err` de Code `"invalid"`, et rien n'est retiré. `Undefine(["dl/el"], db)` arrête le reasoner EL.
 
+Quand il ne reste aucune règle, tous les faits que les règles dérivaient partent. C'est aussi la façon de remettre en
+ordre une base écrite par la 0.1.0, si elle tient des faits dérivés que rien ne prouve (`Why` dit d'un tel fait qu'il
+`has no proof`) ou s'il lui en manque : `Undefine` avec les noms de toutes ses règles, puis `Define` avec les mêmes
+règles. Entre les deux groupes, ses faits dérivés ne sont pas là.
+
 ## OWL 2 RL
 
 **OWL 2** est le langage des **ontologies** du W3C : une ontologie dit ce que veulent dire les mots d'un domaine de
@@ -2007,8 +2012,8 @@ Lyon 3 Ok({Due: missing, Clear: true})
 - **Les liens vers une autre base.** Un lien compte par son numéro, quelle que soit sa base. Quand les liens d'un champ
   tiennent les numéros des choses d'une autre base (`outside = true` : les comptes des pages d'un tenant), un compte qui
   a le numéro d'une page laissée de côté partirait aussi : nommez ces champs dans `outside`, comme
-  `outside = [Sheet.By]`, et ils restent tels quels. Un champ qui n'est pas déclaré avec `outside = true` y est
-  `"invalid"`.
+  `outside = [Sheet.By]`, et ils restent tels quels, comme une règle qui nomme un compte par son numéro dans l'un
+  d'eux. Un champ qui n'est pas déclaré avec `outside = true` y est `"invalid"`.
 - **Ensuite** `rules` et `ops` : ce qui est écrit de ces choses dans la vue y est.
 - Il ne faut que le droit de lire. Un token avec des [droits par kind](server.md#les-droits-g16) qui ne peut pas lire un
   des faits à enlever reçoit un `Err` de Code `"denied"`. Le numéro d'une propriété ou d'une règle est `"invalid"`.
