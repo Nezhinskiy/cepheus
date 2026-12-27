@@ -4582,6 +4582,13 @@ and el ?(background = false) ?limit ?stop ?apart ~(v0 : Store.view) ((v, changes
     if El_hook.enabled v && ups <> [] && (rules_changed || tbox_changed) then begin
       let inputs = El_hook.inputs v in
       let name p = match Schema.find v.schema p with Some d -> d.name | None -> string_of_int p in
+      (* the rule that closes the cycle is named, not those that read what it gives (the RDF mapping's rules read
+         owl/Type: they are above only because it is) *)
+      let back = List.filter (fun ((r : Rules.t), _) -> match r.head with Never -> false | Give h -> h.p < 0 || List.mem h.p inputs) ups in
+      let after ((r : Rules.t), _) =
+        List.exists (fun ((b : Rules.t), _) -> b.name <> r.name && match b.head with Give h -> List.exists (fun (a : Query.pattern) -> a.p = h.p) r.where | Never -> false) back
+      in
+      let closing, others = List.partition (fun u -> not (after u)) back in
       List.iter
         (fun ((r : Rules.t), o) ->
           match r.head with
@@ -4592,7 +4599,7 @@ and el ?(background = false) ?limit ?stop ?apart ~(v0 : Store.view) ((v, changes
             if rules_changed then refuse "cycle: %s reads %s and gives %s, which the reasoner reads" r.name (name o) (name h.p)
             else refuse "the axioms now name %s, which rule %s gives from the reasoner's facts" (name h.p) r.name
           | Give _ -> ())
-        ups
+        (closing @ others)
     end;
     let tbox = rules_changed || tbox_changed in
     if background && tbox && not (computes v || computes v0) then raise Background;

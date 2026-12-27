@@ -1,7 +1,11 @@
 (* RDF predicates and things by IRI from Cesia, on forks: a program writes the facts a loaded RDF document would hold
-   (cepheus.Predicate, Thing, IriOf), and an attribute's type changes into another property (Migrate with from). *)
+   (cepheus.Predicate, Thing, IriOf), and an attribute's type changes into another property (Migrate with from); the
+   mapping's rules (owl.Mapping) give the axioms of a document, or those a program writes as one, to the reasoner. *)
 use cesia/cepheus
+use cesia/cepheus/owl
+use cesia/cepheus/dl
 use std/bug
+use std/list
 use std/result
 use std/text
 use std/value
@@ -66,4 +70,107 @@ defn isPredicateTypeChangeByMigrate()
   bug.Assert(value.Len(cepheus.Find(1, (v) -> {Where: [[a, price, v]], Give: {V: v}}, t)?) == 0, "the old one holds none")
   cepheus.Change([cepheus.Migrate(price, (x) -> 10, from = priceF)], t)?
   value.Equal(cepheus.Find(1, (v) -> {Where: [[a, price, v]], Give: {V: v}}, t)?, [{V: 10}])
+end
+
+w3 = "http://www.w3.org/2002/07/owl#"
+
+(* a document in OWL's functional syntax: a restriction on each side of a definition, a domain, and a link of Léa *)
+mobiles = text.Join("\n", [
+  "Prefix(:=<https://celestial.app/o/demo#>)",
+  "Ontology(<https://celestial.app/o/demo>",
+  "Declaration(Class(:Laptop)) Declaration(ObjectProperty(:has)) Declaration(ObjectProperty(:owns))",
+  "ObjectPropertyDomain(:owns :Person)",
+  "SubClassOf(:Laptop ObjectSomeValuesFrom(:has :Battery)) SubClassOf(:Battery :Part) SubClassOf(:Laptop :Device)",
+  "EquivalentClasses(:Mobile ObjectIntersectionOf(:Device ObjectSomeValuesFrom(:has :Part)))",
+  "ObjectPropertyAssertion(:owns :lea :mac))"])
+
+defn holds(fact, db)
+  (** Whether the fact [thing, property, value] holds in db. *)
+  result.Ok(cepheus.Why(fact, db)? != missing)
+end
+
+defn isMappingReachesTheReasoner()
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs])?
+  cepheus.Load(mobiles, "ofn", t)?
+  laptop = cepheus.Thing("$(ex)Laptop", t)?
+  mobile = cepheus.Thing("$(ex)Mobile", t)?
+  lea = cepheus.Thing("$(ex)lea", t)?
+  person = cepheus.Thing("$(ex)Person", t)?
+  cepheus.Define(dl.El(), t)?
+  bug.Assert(not holds([laptop, dl.SubClassOf, mobile], t)?, "without the mapping, the restrictions say nothing")
+  cepheus.Define(list.Concat(owl.Mapping(), dl.El()), t)?
+  bug.Assert(holds([laptop, dl.SubClassOf, mobile], t)?, "a Laptop is a Mobile")
+  bug.Assert(holds([lea, dl.Type, person], t)?, "who owns something is a Person")
+  (* defined again, as a program does at each start: nothing to write *)
+  before = cepheus.Groups({Limit: 1}, t)?.Groups
+  cepheus.Define(list.Concat(owl.Mapping(), dl.El()), t)?
+  value.Equal(cepheus.Groups({Limit: 1}, t)?.Groups, before)
+end
+
+defn isMappingOnAnEmptyFork()
+  (** Define sets RDF's vocabulary up by itself; without dl.Inputs, the rules that need it are left out. *)
+  t = cepheus.Fork(cepheus.Empty)?
+  cepheus.Define(owl.Mapping(), t)?
+  few = cepheus.Schema(t)?.Rules
+  cepheus.Declare([dl.Inputs], t)?
+  cepheus.Define(owl.Mapping(), t)?
+  bug.Assert(cepheus.Schema(t)?.Rules == value.Len(owl.Mapping()), "every rule of the list")
+  few == value.Len(owl.Mapping()) - 3
+end
+
+defn isMappingOfAProgramsRestriction()
+  (** Laptop ⊑ ∃has.Battery, Battery ⊑ Part and ∃has.Part ⊑ Mobile written by a program with a document's predicates. *)
+  link(iri) = cepheus.Predicate(iri, cepheus.Link())
+  onProperty = link("$(w3)onProperty")?
+  has = link("$(ex)has")?
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, onProperty, has])?
+  cepheus.Define(list.Concat(owl.Mapping(), dl.El()), t)?
+  thing(name) = cepheus.Thing(name, t)
+  restriction = thing("$(w3)Restriction")?
+  property = thing("$(ex)has")?
+  laptop = thing("$(ex)Laptop")?
+  mobile = thing("$(ex)Mobile")?
+  battery = thing("$(ex)Battery")?
+  part = thing("$(ex)Part")?
+  n(k) = cepheus.New(k)
+  cepheus.Write([
+    cepheus.Add(battery, owl.SubClassOf, part), cepheus.Add(laptop, owl.SubClassOf, n(1)), cepheus.Add(n(1), owl.Type, restriction),
+    cepheus.Add(n(1), onProperty, property), cepheus.Add(n(1), owl.SomeValuesFrom, battery),
+    cepheus.Add(n(2), owl.SubClassOf, mobile), cepheus.Add(n(2), owl.Type, restriction),
+    cepheus.Add(n(2), onProperty, property), cepheus.Add(n(2), owl.SomeValuesFrom, part)], t)?
+  holds([laptop, dl.SubClassOf, mobile], t)?
+end
+
+defn isMappingOfCharacteristics()
+  (** The characteristics and the inverse of a document's properties reach their descriptions. *)
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Inputs])?
+  cepheus.Load(text.Join("\n", ["Prefix(:=<https://celestial.app/o/demo#>)", "Ontology(<https://celestial.app/o/demo>",
+    "TransitiveObjectProperty(:in) ReflexiveObjectProperty(:knows) InverseObjectProperties(:owns :ownedBy)",
+    "ObjectPropertyAssertion(:in :a :b) ObjectPropertyAssertion(:knows :a :b)",
+    "ObjectPropertyAssertion(:owns :a :b) ObjectPropertyAssertion(:ownedBy :c :d))"]), "ofn", t)?
+  cepheus.Define(owl.Mapping(), t)?
+  link(name) = cepheus.Predicate("$(ex)$(name)", cepheus.Link())
+  within = link("in")?
+  knows = link("knows")?
+  owns = link("owns")?
+  owned = link("ownedBy")?
+  count(p, f, x) = value.Len(cepheus.Find(1, (d) -> {Where: [[d, owl.Property, p], [d, f, x]], Give: {D: d}}, t)?)
+  bug.Assert(count(within, owl.Transitive, true) == 1, "in is transitive")
+  bug.Assert(count(knows, dl.Reflexive, true) == 1, "knows is reflexive")
+  count(owns, owl.InverseOf, owned) == 1
+end
+
+defn isMappingBesideNot()
+  Shelf = cepheus.Kind("shelf", {Item: cepheus.Bool(), Lent: cepheus.Bool(), Free: cepheus.Bool(many = true)})
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs, Shelf])?
+  free = cepheus.Rule("free", 1, (x) -> {Where: [[x, Shelf.Item, true], cepheus.Not([x, Shelf.Lent, true])], Then: [x, Shelf.Free, true]})
+  cepheus.Define(list.Concat(owl.Mapping(), list.Concat(dl.El(), [free])), t)?
+  a = cepheus.Insert(Shelf, {Item: true}, t)?
+  value.Equal(cepheus.Get(Shelf, a, t)?.Free, [true])
+end
+
+defn isMappingRuleUnknown()
+  t = cepheus.Fork(cepheus.Empty)?
+  r = cepheus.Define([{Rule: "rdf/map-nothing", Library: "rdf"}], t)
+  result.IsErr(r) and r.Error.Code == "invalid" and text.Contains("owl.Mapping()", r.Error.Message)
 end

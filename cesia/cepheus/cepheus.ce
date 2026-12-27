@@ -387,6 +387,14 @@ Never = "cepheus.Never"
     gives (cesia/cepheus/owl): Define(list.Concat(owl.Rl(), [mine]), db). *)
 Define(rules, db) = define(db, rules)
 
+(** Removes the rules of these names, a list of Text, in one group, and the facts that only they derived go with them;
+    what programs wrote stays. An Ok of missing: a name no rule has is no error, and nothing is written when none has
+    one. The name of a property is an Err of Code "invalid", and nothing is removed. Undefine(["dl/el"], db) turns the
+    EL reasoner off. It works on a fork, on a view (Suppose) and at a server.
+
+      cepheus.Undefine(["warranty"], db)? *)
+Undefine(names, db) = undefine(db, names)
+
 (** The class of a thing: the things that the rules made the same as it, itself included, by id, the smallest first
     (an Ok of a list); [thing] alone when none. OWL 2 RL's rules make things the same (owl.SameAs, a functional
     property: cesia/cepheus/owl). The facts of a class are kept on one of its things, and Get, Find and Watch read any

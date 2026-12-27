@@ -2694,19 +2694,20 @@ let same_of ctx a =
   with Refused (code, m) -> failure ctx code m
 
 (* ---- the library OWL 2 RL (the package cesia/cepheus/owl): owl.Rl() names its rules, {Rule: "owl/cax-sco",
-   Library: "owl"}, and Define takes them from the engine's library (Cepheus.Owl.rl), for this database ---- *)
+   Library: "owl"}, and Define takes them from the engine's library (Cepheus.Owl.rl), for this database; so are the
+   RDF mapping's of owl.Mapping(), {Rule: "rdf/map-domain", Library: "rdf"} (Rdf_rules.rules) ---- *)
 
 let library_keys = C.keys [| "Rule"; "Library" |]
 
-(* the library and name of a rule of a library (OWL 2 RL's "owl", the EL reasoner's "dl"), or None for a rule of the
-   program's own *)
+(* the library and name of a rule of a library (OWL 2 RL's "owl", the EL reasoner's "dl", the RDF mapping's "rdf"), or
+   None for a rule of the program's own *)
 let library_rule ctx name v =
   match v with
   | C.Map m | C.Struct m -> (
     match C.fields library_keys m with
     | [| _; C.Missing |] -> None
-    | [| C.Text r; C.Text ("owl" | "dl" as l) |] -> Some (l, r)
-    | _ -> C.need ctx name "a rule of a library, as owl.Rl() or dl.El() gives it" v)
+    | [| C.Text r; C.Text ("owl" | "dl" | "rdf" as l) |] -> Some (l, r)
+    | _ -> C.need ctx name "a rule of a library, as owl.Rl(), owl.Mapping() or dl.El() gives it" v)
   | _ -> None
 
 (* the ids of OWL 2 RL's vocabulary in this database (declared by owl.Vocabulary, a kind given to Connect or Fork, as
@@ -2756,6 +2757,13 @@ let dl_rule ctx d =
   let owl = owl_of ctx d in
   El_hook.rule ~thing:owl.thing ~reasoner:(List.hd ids)
 
+(* the RDF mapping's rules for this database, RDF's vocabulary set up first (once) *)
+let rdf_rules ctx name d =
+  let vo = rdf_vocab ctx name d in
+  match Cepheus_rdf_base.Rdf_rules.rules_in ((rdf_remote ctx name d).reads ()) vo with
+  | rules -> rules
+  | exception Failure m -> refuse "invalid" "%s: %s" name m
+
 (* the new rules and the changed ones in one group, as Cepheus.define: a name taken by a property is refused, a race
    for a free id (another program defining at once) is read again *)
 let define ctx a =
@@ -2765,19 +2773,24 @@ let define ctx a =
     let items = list_of ctx name a.(1) in
     (* the program's rules first, then those of the library, which may write owl:Thing and owl:Nothing *)
     let own = Array.map (fun v -> match library_rule ctx name v with Some r -> Error r | None -> Ok (rule_of ctx name d v)) items in
-    let library = lazy (Owl.rl (owl_of ctx d)) in
+    let library = lazy (Owl.rl (owl_of ctx d)) and mapping = lazy (rdf_rules ctx name d) in
+    let named_in l n = List.find_opt (fun (r : Rules.t) -> r.name = n) (Lazy.force l) in
     let rules =
-      Array.to_list
-        (Array.map
-           (function
-             | Ok r -> r
-             | Error ("dl", "dl/el") -> dl_rule ctx d
-             | Error ("dl", n) -> refuse "invalid" "%s is no rule of the EL reasoner: dl.El() gives its rule" n
-             | Error (_, n) -> (
-               match List.find_opt (fun (r : Rules.t) -> r.name = n) (Lazy.force library) with
-               | Some r -> r
-               | None -> refuse "invalid" "%s is no rule of OWL 2 RL: owl.Rl() gives its rules" n))
-           own)
+      List.filter_map
+        (function
+          | Ok r -> Some r
+          | Error ("dl", "dl/el") -> Some (dl_rule ctx d)
+          | Error ("dl", n) -> refuse "invalid" "%s is no rule of the EL reasoner: dl.El() gives its rule" n
+          | Error ("rdf", n) -> (
+            match named_in mapping n with
+            | Some r -> Some r
+            | None when List.mem n Cepheus_rdf_base.Rdf_rules.el_rules -> None (* without dl.Inputs *)
+            | None -> refuse "invalid" "%s is no rule of the RDF mapping: owl.Mapping() gives its rules" n)
+          | Error (_, n) -> (
+            match named_in library n with
+            | Some r -> Some r
+            | None -> refuse "invalid" "%s is no rule of OWL 2 RL: owl.Rl() gives its rules" n))
+        (Array.to_list own)
     in
     let rec go tries =
       let names, texts = named ctx d in
@@ -2799,6 +2812,37 @@ let define ctx a =
               let id = free () in
               [ Resolve.Expect (id, Schema.p_name, None); Add (id, Schema.p_name, Text r.name); Add (id, Schema.p_rule, Text text) ])
           rules
+      in
+      if ops <> [] then
+        match commit ctx d ~by:0 ~why:"cepheus: rules" ops with
+        | _ -> ()
+        | exception Refused ("conflict", _) when tries > 0 -> go (tries - 1)
+    in
+    go 8;
+    C.ok ctx C.Missing
+  with Refused (code, m) -> failure ctx code m
+
+(* Undefine(names): the rules of these names removed in one group, as Cepheus.undefine, the facts only they derived
+   with them; a name of nothing is no error, a property's is refused before anything is written, a race with another
+   program's Define or Undefine is read again *)
+let undefine ctx a =
+  let name = "cepheus.Undefine" in
+  try
+    let d = db_of ctx name a.(0) in
+    let asked = List.sort_uniq compare (Array.to_list (Array.map (text ctx name) (list_of ctx name a.(1)))) in
+    let rec go tries =
+      let names, texts = named ctx d in
+      let ops =
+        List.concat_map
+          (fun n ->
+            match List.find_opt (fun (_, m) -> m = n) names with
+            | None when declared d n <> None -> refuse "invalid" "%s: %s is a property, not a rule" name n
+            | None -> []
+            | Some (id, _) -> (
+              match List.assoc_opt id texts with
+              | None -> refuse "invalid" "%s: %s is a property, not a rule" name n
+              | Some t -> [ Resolve.Expect (id, Schema.p_rule, Some (Text t)); Retract (id, Schema.p_rule, Text t); Retract (id, Schema.p_name, Text n) ]))
+          asked
       in
       if ops <> [] then
         match commit ctx d ~by:0 ~why:"cepheus: rules" ops with
@@ -3170,7 +3214,7 @@ let () =
       "clusterAdd", 2, 2, cluster_add; "clusterRemove", 2, 2, cluster_remove; "clusterStatus", 1, 1, cluster_status;
       "listDatabases", 1, 1, list_databases;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 3, fork; "close", 1, 1, close;
-      "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "put", 9, 9, put; "read", 5, 5, read;
+      "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "undefine", 2, 2, undefine; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
       "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "formulaSteps", 2, 2, formula_steps; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;

@@ -155,7 +155,43 @@ Rien n'a dit qu'un portable (Laptop) est transportable (Portable) : un portable 
 un transportable est exactement cela. Les faits du reasoner sont des faits : `Find`, `Get` et `Watch` les lisent, et ils
 changent dans le groupe qui change un axiome ou un type. Le package donne aussi `dl.Unsatisfiable(db)` (les classes
 où aucune chose ne peut être) et `dl.Consistent(db)` ; `Define(dl.El(), db)` sans `dl.Vocabulary` déclaré est un
-`Err` de Code `"invalid"`.
+`Err` de Code `"invalid"`. `cepheus.Undefine(["dl/el"], db)` arrête le reasoner : ses faits partent, les axiomes
+restent.
+
+### Un document chargé : owl.Mapping
+
+Un document écrit une restriction, un domaine ou une caractéristique d'une propriété dans la forme RDF d'OWL, sur la
+chose de l'IRI de la propriété ; le reasoner les lit sur la description de la propriété
+([les deux formes](rdf.md#la-forme-rdf-dowl-et-la-bibliothèque-owl)). `owl.Mapping()` est la liste des règles qui les y
+portent : **un programme la définit, à côté de `dl.El()`, pour qu'on raisonne sur un document chargé**. Sans elle, on
+raisonne sur les sous-classes et les types, et une restriction n'est qu'une classe à part, la même quand elle est écrite
+deux fois pareil (ce qui suffisait ci-dessus). Ici une chose réparable (Repairable) est un ordinateur qui a une pièce
+(Part), et une batterie est une pièce :
+
+```cesia norun
+repairs = text.Join("\n", [
+  "@prefix : <https://example.org/park#> .",
+  "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+  ":Battery rdfs:subClassOf :Part .",
+  ":Repairable owl:equivalentClass [ owl:intersectionOf ( :Computer [ owl:onProperty :hasPart ; owl:someValuesFrom :Part ] ) ] .",
+  ":hasPart rdfs:domain :Assembly ."])
+result.Unwrap(cepheus.Load(repairs, "ttl", db))
+above() = list.Sort([iri(r.C) for r in result.Unwrap(cepheus.Find(1, (c) -> {Where: [[laptop, dl.SubClassOf, c]], Give: {C: c}}, db))])
+io.Print(above())
+result.Unwrap(cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db))
+io.Print(above())
+```
+
+```text
+["https://example.org/park#Computer", "https://example.org/park#Equipment", "https://example.org/park#Portable"]
+["https://example.org/park#Assembly", "https://example.org/park#Computer", "https://example.org/park#Equipment", "https://example.org/park#Portable", "https://example.org/park#Repairable"]
+```
+
+Avec le mapping, le reasoner sait qu'avoir une batterie, c'est avoir une pièce (un portable est réparable), et que ce
+qui a une pièce est un assemblage (le domaine de `:hasPart`). Les règles du mapping suivent chaque écriture d'après, les
+chargements compris : un programme les définit une fois, à son démarrage. Les trois règles d'`owl:ReflexiveProperty` et
+d'`owl:hasSelf` ont besoin de `dl.Inputs` ; sans lui elles sont laissées de côté, et rien n'est dit.
 
 ## Le vocabulaire
 

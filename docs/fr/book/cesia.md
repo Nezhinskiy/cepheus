@@ -1397,7 +1397,30 @@ Une règle calcule aussi : `formula.Bind` et `formula.Test` dans son `Where`, `f
 médiane, un cumul), `cepheus.Optional` pour un fait qui peut manquer, et une propriété `Errors` pour les codes des
 erreurs de ses formules ([formules](formulas.md)). Et une règle peut lire ce que le reasoner EL déduit des axiomes OWL
 d'une base (`dl/Type`, `dl/SubClassOf`), mis en marche par `cepheus.Define(dl.El(), db)`
-([le reasoner EL](reasoner.md#depuis-cesia)).
+([le reasoner EL](reasoner.md#depuis-cesia)). Les axiomes d'un document RDF chargé parviennent aux règles et au reasoner
+par `owl.Mapping()` ([plus bas](#owl-2-rl)).
+
+**Une règle se retire** par son nom : `cepheus.Undefine(names, db)` retire les règles de ces noms en un groupe, et les
+faits qu'elles seules dérivaient partent avec elles ; ce que des programmes ont écrit reste. Ici dans une vue de
+`Suppose` ([l'historique](#lhistorique--groups-history-at-suppose-revert-et-restore)), pour que la base garde ses
+règles :
+
+```cesia norun
+q = result.Unwrap(cepheus.Suppose(db))
+io.Print(cepheus.Undefine(["clear", "no such rule"], q))
+io.Print(cepheus.Get(Books, ada, q), cepheus.Get(Books, ada, db))
+io.Print(cepheus.Undefine(["client/City"], q).Error.Code)
+cepheus.Close(q)
+```
+
+```text
+Ok(missing)
+Ok(missing) Ok({Due: missing, Clear: true})
+invalid
+```
+
+Un nom qu'aucune règle ne porte n'est pas une erreur, et quand aucun n'est celui d'une règle, rien n'est écrit ; le nom
+d'une propriété est un `Err` de Code `"invalid"`, et rien n'est retiré. `Undefine(["dl/el"], db)` arrête le reasoner EL.
 
 ## OWL 2 RL
 
@@ -1461,6 +1484,12 @@ Ok([65542]) Ok({Name: missing, Email: ["ada@uni.org"], Advisor: []})
   crée une seule fois les choses owl:Thing et owl:Nothing (leur `owl.Builtin` est `"Thing"` et `"Nothing"`), et
   définit les règles en un seul groupe, comme n'importe quelles règles : un programme les définit à chaque démarrage, et
   la seconde fois n'écrit rien. C'est une liste comme une autre : `list.Filter` en garde une partie.
+- **Un document chargé** ([Load](#les-documents-rdf--load-loads-et-dump)) écrit ces axiomes dans la forme RDF d'OWL,
+  sur les choses de ses IRI. `owl.Mapping()`, une liste de règles comme celle d'`owl.Rl()`, les donne au vocabulaire
+  ci-dessus : un programme définit les deux, `Define(list.Concat(owl.Mapping(), owl.Rl()), db)`, pour qu'on raisonne
+  sur le document (ou `owl.Mapping()` avec `dl.El()` :
+  [le reasoner EL](reasoner.md#un-document-chargé--owlmapping)). `Define` met d'abord en place le vocabulaire de RDF ;
+  aucune règle du mapping n'a de propriété variable, si bien qu'un `Not` ou un agrégat peut vivre à côté.
 - **Des choses rendues une seule.** `owl/prp-ifp` a fait des deux fiches une seule chose : `cepheus.Same(x, db)` donne
   la **classe** de x, les choses que les règles ont rendues identiques à x. Les faits d'une classe sont gardés sur
   l'une d'elles, et `Get`, `Find` et `Watch` lisent n'importe quelle chose d'une classe comme celle-là : le nom écrit

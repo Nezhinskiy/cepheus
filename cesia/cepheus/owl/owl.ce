@@ -129,6 +129,21 @@ Builtin = Vocabulary.Builtin
     own absence. *)
 Rl() = [{Rule: name, Library: "owl"} for name in names]
 
+(** The rules of the RDF mapping, as data for cepheus.Define, one map a rule as Rl's: they give the axioms of a loaded
+    document (cepheus.Load), or those a program writes with a document's predicates (cepheus.Predicate), to the rules
+    and to the reasoner. In a document, a restriction names its property by its IRI's thing, and a domain, a range, an
+    inverse or a characteristic is written on that thing; the library and the reasoner read them on the property's
+    description (Property above). Define them with dl.El() or Rl() for a loaded document to be reasoned on:
+
+      db = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs])?
+      cepheus.Load(document, "ofn", db)?
+      cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db)?
+
+    Define sets RDF's vocabulary up first, when the database has none. The three rules of the reasoner's own inputs
+    (reflexive properties, owl:hasSelf) are left out of a database without dl.Inputs; defined again once it is
+    declared, they come. A rule beside them may hold a Not or an aggregate. *)
+Mapping() = [{Rule: "rdf/map-$name", Library: "rdf"} for name in mapped]
+
 names = [
   "owl/prp-dom", "owl/prp-rng", "owl/prp-irp", "owl/prp-symp", "owl/prp-asyp", "owl/prp-trp", "owl/prp-spo1",
   "owl/prp-spo2", "owl/prp-eqp1", "owl/prp-eqp2", "owl/prp-pdw", "owl/prp-inv1", "owl/prp-inv2", "owl/prp-npa1",
@@ -139,4 +154,14 @@ names = [
   "owl/scm-dom2", "owl/scm-rng1", "owl/scm-rng2", "owl/scm-hv", "owl/scm-hvb", "owl/scm-svf1", "owl/scm-svf1b",
   "owl/scm-svf2", "owl/scm-avf1", "owl/scm-avf1b", "owl/scm-avf2", "owl/scm-int", "owl/scm-uni", "owl/eq",
   "owl/eq-diff1", "owl/prp-fp", "owl/prp-ifp", "owl/prp-key", "owl/cls-maxc2", "owl/cls-maxqc3", "owl/cls-maxqc4",
+]
+
+mapped = [
+  "char-ReflexiveProperty", "hasSelf", "onProperty-hasSelf", "char-FunctionalProperty",
+  "char-InverseFunctionalProperty", "char-TransitiveProperty", "char-SymmetricProperty", "char-AsymmetricProperty",
+  "char-IrreflexiveProperty", "domain", "range", "subPropertyOf", "equivalentProperty", "propertyDisjointWith",
+  "inverseOf", "disjointPair", "differentPair", "disjointPropertyPair", "onProperty-someValuesFrom",
+  "onProperty-maxCardinality", "onProperty-maxQualifiedCardinality", "onProperty-allValuesFrom",
+  "onProperty-hasValue", "assertionProperty", "maxCardinality-nonNegativeInteger", "maxCardinality-integer",
+  "maxQualifiedCardinality-nonNegativeInteger", "maxQualifiedCardinality-integer",
 ]

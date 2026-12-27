@@ -349,9 +349,54 @@ defn modules()
   result.Ok(c)
 end
 
+defn mapping()
+  (** owl.Mapping at a server: a loaded document's restrictions and domain reach the reasoner, in a view first (its
+      reads all at the server), then in the database; then Undefine. *)
+  c = []
+  m = "https://celestial.app/o/mobile#"
+  mobiles = text.Join("\n", [
+    "Prefix(:=<$(m)>)", "Ontology(<https://celestial.app/o/mobile>",
+    "ObjectPropertyDomain(:owns :Person)",
+    "SubClassOf(:Laptop ObjectSomeValuesFrom(:has :Battery)) SubClassOf(:Battery :Part) SubClassOf(:Laptop :Device)",
+    "EquivalentClasses(:Mobile ObjectIntersectionOf(:Device ObjectSomeValuesFrom(:has :Part)))",
+    "ObjectPropertyAssertion(:owns :lea :mac))"])
+  db = cepheus.Connect(url, [owl.Vocabulary, dl.Vocabulary, dl.Inputs], token = token)?
+  cepheus.Load(mobiles, "ofn", db, name = "mobiles")?
+  thing(name) = cepheus.Thing("$(m)$(name)", db)
+  laptop = thing("Laptop")?
+  mobile = thing("Mobile")?
+  lea = thing("lea")?
+  person = thing("Person")?
+  battery = thing("Battery")?
+  part = thing("Part")?
+  under(d) = cepheus.Why([laptop, dl.SubClassOf, mobile], d)? != missing
+  rules = list.Concat(owl.Mapping(), dl.El())
+  cepheus.Define(dl.El(), db)?
+  c = check(not under(db), "mapping: without it, a loaded restriction says nothing", c)
+  v = cepheus.Suppose(db, rules = rules)?
+  c = check(under(v) and not under(db), "mapping: defined in a view, the database untouched", c)
+  cepheus.Close(v)
+  cepheus.Define(rules, db)?
+  c = check(under(db), "mapping: a Laptop is a Mobile", c)
+  c = check(cepheus.Why([lea, dl.Type, person], db)? != missing, "mapping: a domain gives a type", c)
+  bad = cepheus.Undefine(["dl/el", "owl/Type"], db)
+  c = check(result.IsErr(bad) and bad.Error.Code == "invalid" and under(db), "undefine: a property's name refused, nothing removed", c)
+  v = cepheus.Suppose(db)?
+  cepheus.Undefine(["dl/el"], v)?
+  c = check(not under(v) and under(db), "undefine: in a view, the database untouched", c)
+  cepheus.Close(v)
+  cepheus.Undefine(["dl/el", "no/such-rule"], db)?
+  c = check(not under(db), "undefine: the reasoner off, its facts gone", c)
+  c = check(cepheus.Why([battery, owl.SubClassOf, part], db)? != missing, "undefine: what was written stays", c)
+  cepheus.Define(dl.El(), db)?
+  c = check(under(db), "undefine: defined again", c)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 passed = 0
 failed = 0
-for step in [declare, rdf, rdfserver, el, why, locale, formulas, history, load, modules]
+for step in [declare, rdf, rdfserver, el, why, locale, formulas, history, load, modules, mapping]
   r = step()
   if result.IsErr(r)
     failed += 1

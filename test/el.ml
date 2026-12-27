@@ -209,6 +209,13 @@ let cycle_refused () =
    | Error (Invalid m) -> C.check (contains m "cycle: t/two reads dl/Type and gives owl/Type, which the reasoner reads") "through a rule: %s" m
    | Ok _ -> C.fail "a cycle through a rule is accepted"
    | Error e -> C.fail "the cycle through a rule: %s" (message e));
+  (* a rule defined before it that reads what it gives, and gives an input too: above by the cycle, not its cause *)
+  let chars = { name = "t/chars"; vars = 1; where = [ { e = Var 0; p = s.sd.owl.sub_class_of; v = Thing s.computer } ]; ranges = [];
+                head = Give { e = Var 0; p = s.sd.owl.sub_class_of; v = Thing s.laptop } } in
+  (match define s.sdb [ chars; back ] with
+   | Error (Invalid m) -> C.check (contains m "cycle: t/back reads dl/SubClassOf and gives") "the rule that closes the cycle is named: %s" m
+   | Ok _ -> C.fail "a cycle beside another rule is accepted"
+   | Error e -> C.fail "the cycle beside another rule: %s" (message e));
   C.check (Schema.rules (view s.sdb).schema |> List.length = 1) "nothing defined but dl/el"
 
 let axioms_name_upper () =

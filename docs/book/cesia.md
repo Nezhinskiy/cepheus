@@ -1292,6 +1292,28 @@ A rule also computes: `formula.Bind` and `formula.Test` in its `Where`, `formula
 rollup), `cepheus.Optional` for a fact that may be missing, and a property `Errors` for the codes of its formulas'
 errors ([formulas](formulas.md)). And a rule may read what the EL reasoner infers from a database's OWL axioms
 (`dl/Type`, `dl/SubClassOf`), turned on with `cepheus.Define(dl.El(), db)` ([the EL reasoner](reasoner.md#from-cesia)).
+The axioms of a loaded RDF document reach the rules and the reasoner through `owl.Mapping()` ([below](#owl-2-rl)).
+
+**A rule is removed** by its name: `cepheus.Undefine(names, db)` removes the rules of these names in one group, and
+the facts that only they derived go with them; what programs wrote stays. Here in a view of `Suppose`
+([the history](#the-history-groups-history-at-suppose-revert-and-restore)), so that the database keeps its rules:
+
+```cesia norun
+q = result.Unwrap(cepheus.Suppose(db))
+io.Print(cepheus.Undefine(["clear", "no such rule"], q))
+io.Print(cepheus.Get(Books, ada, q), cepheus.Get(Books, ada, db))
+io.Print(cepheus.Undefine(["client/City"], q).Error.Code)
+cepheus.Close(q)
+```
+
+```text
+Ok(missing)
+Ok(missing) Ok({Due: missing, Clear: true})
+invalid
+```
+
+A name that no rule has is no error, and when none has one nothing is written; the name of a property is an `Err` of
+Code `"invalid"`, and nothing is removed. `Undefine(["dl/el"], db)` turns the EL reasoner off.
 
 ## OWL 2 RL
 
@@ -1352,6 +1374,11 @@ Ok([65542]) Ok({Name: missing, Email: ["ada@uni.org"], Advisor: []})
   things owl:Thing and owl:Nothing once (their `owl.Builtin` is `"Thing"` and `"Nothing"`), and defines the rules in
   one group, as any rules: a program defines them at each start, and the second time writes nothing. A list like any:
   `list.Filter` keeps a part of it.
+- **A loaded document** ([Load](#rdf-documents-load-loads-and-dump)) writes these axioms in OWL's RDF form, on the
+  things of its IRIs. `owl.Mapping()`, a list of rules as `owl.Rl()`'s, gives them to the vocabulary above: a program
+  defines both, `Define(list.Concat(owl.Mapping(), owl.Rl()), db)`, for the document to be reasoned on (or
+  `owl.Mapping()` with `dl.El()`: [the EL reasoner](reasoner.md#a-loaded-document-owlmapping)). `Define` sets RDF's
+  vocabulary up first; no rule of the mapping has a variable property, so a `Not` or an aggregate may stand beside.
 - **Things made one.** `owl/prp-ifp` made the two records one thing: `cepheus.Same(x, db)` gives the **class** of x,
   the things the rules made the same as it. The facts of a class are kept on one of them, and `Get`, `Find` and
   `Watch` read any thing of a class as that one: the name written on the second record is read on the first. The

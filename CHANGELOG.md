@@ -23,6 +23,8 @@ For Celestial's knowledge tool:
   use. `dl.Inputs` holds `owl/Reflexive` and `owl/HasSelf`; `owl.Vocabulary` keeps its fields of 0.1.0.
 - Rules may read the EL reasoner's facts (`dl/Type`, `dl/SubClassOf`…); a rule that would feed the reasoner back is
   refused with its cycle.
+- `owl.Mapping()` gives a loaded document's restrictions, domains and characteristics to the rules and the reasoner;
+  `Undefine(names, db)` removes rules.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin

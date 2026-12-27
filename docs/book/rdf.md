@@ -216,6 +216,14 @@ say it (kept up to date by every later write, retractions included), and the loa
 | `owl:AllDisjointClasses`, `owl:AllDifferent`, `owl:AllDisjointProperties` (`owl:members`, `owl:distinctMembers`) | the last step: their pairs in `rdf/disjointPair`, `rdf/differentPair`, `rdf/disjointPropertyPair`, which rules turn into the library's |
 | `owl:NegativePropertyAssertion` | `owl:sourceIndividual`, `owl:targetIndividual` as they are; `owl:assertionProperty` by a rule |
 
+These rules are defined by `cepheus load --reason`, and by a Cesia program with **`owl.Mapping()`**: a document that
+`cepheus.Load` brought is reasoned on once the program defines them, beside `owl.Rl()` or `dl.El()`
+([an example](reasoner.md#a-loaded-document-owlmapping)):
+
+```text
+cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db)
+```
+
 Everything is also kept as loaded (the lists' `rdf:first` and `rdf:rest`, the raw axioms), so that `cepheus dump`
 gives the files back, and a [SPARQL](sparql.md) query sees RDF as it was written.
 

@@ -227,6 +227,14 @@ retraits compris), et la **dernière étape** du chargement là où il ne sait p
 | `owl:AllDisjointClasses`, `owl:AllDifferent`, `owl:AllDisjointProperties` (`owl:members`, `owl:distinctMembers`) | la dernière étape : leurs paires dans `rdf/disjointPair`, `rdf/differentPair`, `rdf/disjointPropertyPair`, que des règles changent en celles de la bibliothèque |
 | `owl:NegativePropertyAssertion` | `owl:sourceIndividual`, `owl:targetIndividual` tels quels ; `owl:assertionProperty` par une règle |
 
+Ces règles sont définies par `cepheus load --reason`, et par un programme Cesia avec **`owl.Mapping()`** : on raisonne
+sur un document que `cepheus.Load` a apporté dès que le programme les définit, à côté d'`owl.Rl()` ou de `dl.El()`
+([un exemple](reasoner.md#un-document-chargé--owlmapping)) :
+
+```text
+cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db)
+```
+
 Tout est aussi gardé tel que chargé (le `rdf:first` et le `rdf:rest` des listes, les axiomes bruts), si bien que
 `cepheus dump` rend les fichiers, et qu'une requête [SPARQL](sparql.md) voit le RDF tel qu'il a été écrit.
 

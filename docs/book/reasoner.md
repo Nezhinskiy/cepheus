@@ -141,6 +141,41 @@ Nothing told that a laptop is portable: a laptop is a computer with a battery, a
 reasoner's facts are facts: `Find`, `Get` and `Watch` read them, and they change in the group that changes an axiom
 or a type. The package also gives `dl.Unsatisfiable(db)` (the classes no thing can be in) and `dl.Consistent(db)`;
 `Define(dl.El(), db)` without `dl.Vocabulary` declared is an `Err` of Code `"invalid"`.
+`cepheus.Undefine(["dl/el"], db)` turns the reasoner off: its facts go, the axioms stay.
+
+### A loaded document: owl.Mapping
+
+A document writes a restriction, a domain or a characteristic of a property in OWL's RDF form, on the thing of the
+property's IRI; the reasoner reads them on the property's description ([the two forms](rdf.md#owls-rdf-form-and-the-owl-library)).
+`owl.Mapping()` is the list of the rules that carry them over: **a program defines it, beside `dl.El()`, for a loaded
+document to be reasoned on**. Without it the subclasses and the types are reasoned with, and a restriction is only a
+class of its own, the same when it is written twice the same (which was enough above). Here a repairable is a computer
+with a part, and a battery is a part:
+
+```cesia norun
+repairs = text.Join("\n", [
+  "@prefix : <https://example.org/park#> .",
+  "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+  ":Battery rdfs:subClassOf :Part .",
+  ":Repairable owl:equivalentClass [ owl:intersectionOf ( :Computer [ owl:onProperty :hasPart ; owl:someValuesFrom :Part ] ) ] .",
+  ":hasPart rdfs:domain :Assembly ."])
+result.Unwrap(cepheus.Load(repairs, "ttl", db))
+above() = list.Sort([iri(r.C) for r in result.Unwrap(cepheus.Find(1, (c) -> {Where: [[laptop, dl.SubClassOf, c]], Give: {C: c}}, db))])
+io.Print(above())
+result.Unwrap(cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db))
+io.Print(above())
+```
+
+```text
+["https://example.org/park#Computer", "https://example.org/park#Equipment", "https://example.org/park#Portable"]
+["https://example.org/park#Assembly", "https://example.org/park#Computer", "https://example.org/park#Equipment", "https://example.org/park#Portable", "https://example.org/park#Repairable"]
+```
+
+With the mapping, the reasoner knows that having a battery is having a part (a laptop is repairable), and that what has
+a part is an assembly (the domain of `:hasPart`). The mapping's rules keep up with every later write, the loads after
+them included, so a program defines them once, at its start. The three of `owl:ReflexiveProperty` and `owl:hasSelf`
+need `dl.Inputs`; without it they are left out, and nothing is said.
 
 ## The vocabulary
 

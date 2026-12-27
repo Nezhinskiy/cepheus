@@ -95,3 +95,50 @@ defn isElSelfInputs()
   ], t)?
   o.Things[4] in supers(dl.SubClassOf, o.Things[2], t)
 end
+
+defn facts(p, db)
+  (** How many facts of the property p hold in db. *)
+  value.Len(cepheus.Find(2, (x, y) -> {Where: [[x, p, y]], Give: {X: x, Y: y}}, db)?)
+end
+
+defn isUndefineTurnsTheReasonerOff()
+  u = shop()?
+  told = facts(owl.SubClassOf, u.Db)
+  bug.Assert(facts(dl.SubClassOf, u.Db) > 0, "the reasoner is on")
+  bug.Assert(cepheus.Undefine(["dl/el", "no/such-rule"], u.Db)? == missing, "an unknown name is no error")
+  bug.Assert(facts(dl.SubClassOf, u.Db) == 0 and facts(dl.EquivalentClass, u.Db) == 0, "nothing deduced is left")
+  bug.Assert(facts(owl.SubClassOf, u.Db) == told and told > 0, "what was written is")
+  cepheus.Define(dl.El(), u.Db)?
+  value.Equal(supers(dl.DirectSubClassOf, u.Laptop, u.Db), [u.Portable])
+end
+
+defn isUndefineOneGroup()
+  Care = cepheus.Kind("care", {Old: cepheus.Bool(), Warranty: cepheus.Bool(many = true), Seen: cepheus.Bool(many = true)})
+  t = cepheus.Fork(cepheus.Empty, [Care])?
+  rule(name, to) = cepheus.Rule(name, 1, (x) -> {Where: [[x, Care.Old, true]], Then: [x, to, true]})
+  cepheus.Define([rule("a", Care.Warranty), rule("b", Care.Seen)], t)?
+  x = cepheus.Insert(Care, {Old: true}, t)?
+  cepheus.Groups({Limit: 1}, t)?
+  cepheus.Undefine(["a", "b", "a"], t)?
+  g = cepheus.Groups({}, t)?.Groups
+  bug.Assert(value.Len(g) == 1 and g[1].Why == "cepheus: rules", "one group, its reason")
+  bug.Assert(cepheus.Schema(t)?.Rules == 0, "no rule left")
+  cepheus.Undefine(["a"], t)?
+  bug.Assert(value.Len(cepheus.Groups({}, t)?.Groups) == 1, "nothing to remove, nothing written")
+  c = cepheus.Get(Care, x, t)?
+  value.Equal(c.Warranty, []) and value.Equal(c.Seen, [])
+end
+
+defn isUndefineInAView()
+  u = shop()?
+  v = cepheus.Suppose(u.Db)?
+  cepheus.Undefine(["dl/el"], v)?
+  facts(dl.SubClassOf, v) == 0 and facts(dl.SubClassOf, u.Db) > 0
+end
+
+defn isUndefineOfAProperty()
+  u = shop()?
+  r = cepheus.Undefine(["dl/el", "owl/Type"], u.Db)
+  bug.Assert(result.IsErr(r) and r.Error.Code == "invalid", "a property is no rule")
+  facts(dl.SubClassOf, u.Db) > 0
+end
