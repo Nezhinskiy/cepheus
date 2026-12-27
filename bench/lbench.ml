@@ -6,6 +6,8 @@
         their median, 99th percentile and worst, before and during
      lbench.exe edits SOCKET TOKEN PID [GROUPS] [LINES] [BYTES]   GROUPS edits of a page of LINES lines of BYTES bytes,
         200 lines a group; the resident memory of PID each 50 groups
+     lbench.exe page SOCKET TOKEN PID [ROUNDS] [LINES] [BYTES]   a page filled, emptied by one group, erased by another,
+        ROUNDS times, small writes beside; the resident memory of PID
      lbench.exe small SOCKET TOKEN [SECONDS]   small writes and reads alone, a line of numbers for an A/B *)
 open Cepheus
 open Cepheus_server
@@ -141,6 +143,27 @@ let () =
         :: Add (-1, s.ps.(8), Value.Text (String.concat "" (List.init per (fun j -> line j g size)))) :: ops)));
       if g mod 50 = 0 then say g
     done
+  | "page" ->
+    let pid = Sys.argv.(4) and rounds = arg 5 5 and n = arg 6 10_000 and size = arg 7 800 in
+    let s = opened sock tok in
+    let r, w = Unix.pipe ~cloexec:true () in
+    let child = Unix.create_process Sys.executable_name [| "lbench"; "beside"; sock; tok |] r Unix.stdout Unix.stderr in
+    Unix.close r;
+    let t0 = now () and spans = ref [] in
+    let span f = let a = now () in f (); let b = now () in spans := (a, b) :: !spans; 1e3 *. (b -. a) in
+    for r = 1 to rounds do
+      let a = now () in
+      let _, lines = page s n size in
+      let filled = 1e3 *. (now () -. a) in
+      let each f = List.concat_map f (Array.to_list lines) in
+      let emptied = span (fun () -> ignore (ok (Client.write s.c s.db (each (fun e -> Resolve.[ Add (e, s.ps.(5), Value.Text "[]"); Add (e, s.ps.(6), Value.Text "") ]))))) in
+      let erased = span (fun () -> ignore (ok (Client.write s.c s.db (each (fun e -> [ Resolve.Erase (e, "block") ]))))) in
+      let res, hwm, anon = rss pid in
+      Printf.printf "round %d  %6.1f s  filled %.0f ms, emptied %.0f ms, erased %.0f ms; resident %d MB (anon %d), highest %d\n%!" r (now () -. t0) filled emptied erased res anon hwm
+    done;
+    let oc = Unix.out_channel_of_descr w in
+    Marshal.to_channel oc !spans []; close_out oc;
+    ignore (Unix.waitpid [] child)
   | "small" ->
     let s = opened sock tok in
     let secs = float (arg 4 5) in
@@ -151,4 +174,4 @@ let () =
     let e = snd (List.hd e.things) in
     let r = List.init 20_000 (fun _ -> let t = now () in ignore (ok (Client.get s.c s.db e)); now () -. t) in
     show "read " r
-  | _ -> prerr_endline "stall | edits | small"
+  | _ -> prerr_endline "stall | edits | page | small"
