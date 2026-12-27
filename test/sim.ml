@@ -47,6 +47,7 @@ type w = {
   mutable merge : Snapshot.written option;  (* a merge begun, not installed *)
   mutable flipped_snapshots : string list;  (* snapshots damaged on purpose: setting them aside is right *)
   mutable full : bool;  (* the disk has no room left, or little *)
+  paths : Rng.t;  (* the path of each large group, drawn apart so that the other draws of a seed stay as they were *)
   mutable unsure : Journal.position option;
       (* where a frame was written that no fsync confirmed (it failed, or the process died first): a power loss may
          leave its body and trailer without its header's sector, the false alarm G6 accepts *)
@@ -338,9 +339,13 @@ let step w =
   | n when n < 45 ->
     if w.pending = None then begin
       let reqs = Array.init (1 + Rng.int w.r 5) (fun _ -> gen_ops w e.working, Rng.int w.r 9, "w") in
-      (* a large group merges at once with the newest runs: a merge begun must end first, as the writer does *)
-      if Array.exists (fun (ops, _, _) -> List.compare_length_with ops !Resolve.large_min >= 0) reqs then finish_merge w;
-      let b = Engine.prepare e reqs in
+      (* a large group merges at once with the newest runs; beside a merge begun, it is resolved as any other, as the
+         writer does (and now and then without one, as beside a change of the rules) *)
+      let large = Array.exists (fun (ops, _, _) -> List.compare_length_with ops !Resolve.large_min >= 0) reqs in
+      let bulk = w.merge = None && Rng.chance w.paths 0.75 in
+      if large && not bulk then count (if w.merge = None then "large groups the ordinary way" else "large groups beside a merge");
+      let b = Engine.prepare ~bulk e reqs in
+      if List.length (List.filter Engine.large_group b.groups) > 1 then fail w "two large groups in one frame";
       if b.runs <> [] then count "large groups";
       (* the requests the frame did not take are dropped: the next batch draws new ones *)
       if Array.length b.results < Array.length reqs then count "batches cut at the frame limit";
@@ -441,12 +446,15 @@ let run seed steps =
   let w =
     { seed; sim; disk = Sim_disk.disk sim; r; e = None; groups = Hashtbl.create 64; acked = 0; prepared = 0; pending = None;
       flipped_journal = false; in_newest_frame = false; stopped = false; merge = None; flipped_snapshots = [];
-      unsure = None; full = false }
+      unsure = None; full = false; paths = Rng.make ((seed * 104_729) + 5) }
   in
   Journal.segment_limit := 600 + Rng.int r 4000;
   (* the journal read through a window smaller than its frames, half the time *)
   Journal.window := if Rng.chance r 0.5 then 40 + Rng.int r 200 else 4 * 1024 * 1024;
   Engine.compact_min := 5 + Rng.int r 60;
+  (* a third of the seeds with merges by the bytes, a few changes each (at the opens: the steps draw the others) *)
+  (let br = Rng.make ((seed * 15_485) + 3) in
+   Engine.compact_bytes := if Rng.chance br 0.33 then 500 + Rng.int br 5_000 else 64 lsl 20);
   (* groups of 4 changes and more take the faster path of large groups when they can *)
   Resolve.large_min := 4;
   (* the large groups' runs merged when 2 to 6 of them lie side by side (Engine.plan_large), from the seed's number so

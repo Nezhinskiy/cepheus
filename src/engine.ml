@@ -88,7 +88,9 @@ type t = {
   mutable erasures : (int * int * string) list;
       (* the erasures not yet compacted, (group, thing, kind), oldest first: the file DIR/erasures holds them *)
   mutable erase_since : int;  (* the clock (ms) when the oldest of them was recorded *)
-  mutable erase_merges : int;  (* [merged_runs] then: the first merge after them compacts them *)
+  due_merges : int Atomic.t;  (* of [merged_runs], those the texts' bytes alone did not bring *)
+  mutable erase_merges : int;  (* [due_merges] then: the first such merge after them compacts them. (Compacted after a merge
+                                  of a few long texts too, every run was written again each few hundred letters typed.) *)
   mutable keys_left : (int * int * string) list;
       (* erasures compacted whose vault keys could not be destroyed: DIR/erasures holds them too, before those of
          [erasures], until a compaction or an open tells them again *)
@@ -115,10 +117,15 @@ type batch = {
   after : Store.view;
   runs : Snapshot.written list;  (* the runs of its large groups, to install once its frame is durable; newest first *)
   pending : Journal.pending option;  (* a large group's frame, its body written beside its merge: [body] is empty *)
+  large : bool;  (* it holds a group a replay may merge at once ([large_group]): one a frame at most *)
   own : bool;  (* resolved here (writes), not a frame taken from elsewhere (Apply): in a Raft cluster, proposed *)
   change : Store.view option;  (* the request after the prefix is a change for the background path (Reason.Background):
                                   the view after its asserted changes, to find the texts it names *)
 }
+
+(* a group of so many changes that a replay (a replica's, an open's) may merge it at once into a run of its own. A frame
+   holds one at most, whatever path resolved it: a replica of a version before refuses a frame of two *)
+let large_group (g : Group.t) = Array.length g.changes >= !Resolve.large_min
 
 (* a batch's groups, newest first, each with all its changes: those of [rest] made records after its own *)
 let whole b =
@@ -132,6 +139,25 @@ let whole b =
    them all, and writes one run there (leveling: Luo, Carey 2020; the theory and the choice of the ratio:
    docs/book/theory.md, section 9). *)
 let compact_min = ref 200_000
+
+(* The delta is merged too once it holds [compact_bytes] of memory, whatever its changes: the texts written since the
+   last merge, those replaced since included (Store.dict), and [change_bytes] a change. By the changes alone, a line of
+   100 KB typed in, two such texts and a few changes a letter, held gigabytes before a merge came. 0 until the first
+   look: then 64 MiB, or a sixteenth of the memory the process may use when that is less. *)
+let compact_bytes = ref 0
+let change_bytes = 170
+
+let bytes_min () =
+  if !compact_bytes <= 0 then compact_bytes := max (1 lsl 20) (min (64 lsl 20) (Pages.memory_limit () / 16));
+  !compact_bytes
+
+(* what a view's delta holds in memory *)
+let delta_bytes (v : Store.view) = v.dict.dbytes + (change_bytes * v.delta.dn)
+
+(* While a merge or a change of the rules runs, the writes go on over the delta it took, and the writer keeps their
+   groups for it. Past [room] times [bytes_min ()] in all, the writer waits for it: the bound of what the writes may
+   hold in memory, however slow the merge. *)
+let room = ref 4
 let ratio = ref 4
 let frames = Atomic.make 0 (* frames written by this process: for the benchmarks, and a merge's fsyncs *)
 
@@ -152,7 +178,19 @@ let merge_us = Histogram.create ()
    smaller one does, so that a merge never takes more runs than Snapshot.max_take *)
 let max_provisional = 8
 
-let needs_compaction (v : Store.view) = v.delta.dn > !compact_min || Store.provisionals v.runs >= max_provisional / 2
+(* no merge by the bytes when merges are turned off ([compact_min] near max_int) *)
+let many_changes (v : Store.view) = v.delta.dn > !compact_min || Store.provisionals v.runs >= max_provisional / 2
+
+let needs_compaction (v : Store.view) =
+  many_changes v
+  || (!compact_min < max_int / 2 && delta_bytes v > bytes_min ())
+
+(* The weight of rows and of the bytes of their texts, in rows, for the levels: [bytes_min ()] of texts weigh as
+   [compact_min] rows, since either brings a merge. By the rows alone, runs of a few long texts stayed in the first
+   level for ever, and each merge wrote all of them again. *)
+let weight rows bytes = if !compact_min >= max_int / 2 then rows else max rows (bytes / max 1 (bytes_min () / max 1 !compact_min))
+let run_weight r = weight (Store.run_rows r) (Store.run_bytes r)
+let delta_weight ?(extra = 0) (v : Store.view) = weight (v.delta.dn + extra) v.dict.dbytes
 
 (* saturated: a [compact_min] near max_int (the merge benchmark turns merges off so) must not wrap around *)
 let cap l = let c = ref !compact_min in for _ = 1 to l do c := if !c > max_int / !ratio then max_int else !c * !ratio done; !c
@@ -163,10 +201,10 @@ let plan ?(extra = 0) (v : Store.view) =
   let rs = v.runs in
   let rec go l j size =
     let j = ref j and size = ref size in
-    while !j < Array.length rs && rs.(!j).level <= l do size := !size + Store.run_rows rs.(!j); incr j done;
+    while !j < Array.length rs && rs.(!j).level <= l do size := !size + run_weight rs.(!j); incr j done;
     if !size <= cap l then !j, l else go (l + 1) !j !size
   in
-  go 1 0 (v.delta.dn + extra)
+  go 1 0 (delta_weight ~extra v)
 
 (* A large group's merge (lazy leveling: Dostoevsky, Dayan and Idreos 2018). Its run takes the delta and the newest
    runs of the levels below the one that holds them, and stays beside the runs of that level, the large groups' before
@@ -180,10 +218,10 @@ let plan_large ~extra (v : Store.view) =
   let rs = v.runs in
   let rec fit l j size =
     let j = ref j and size = ref size in
-    while !j < Array.length rs && rs.(!j).level < l do size := !size + Store.run_rows rs.(!j); incr j done;
+    while !j < Array.length rs && rs.(!j).level < l do size := !size + run_weight rs.(!j); incr j done;
     if !size <= cap l then !j, l else fit (l + 1) !j !size
   in
-  let j, l = fit 1 0 (v.delta.dn + extra) in
+  let j, l = fit 1 0 (delta_weight ~extra v) in
   let k = ref 0 in
   while j + !k < Array.length rs && rs.(j + !k).level = l do incr k done;
   if !k + 1 >= !tier || Array.length rs - j + 1 > !tier then plan ~extra v else j, l
@@ -210,16 +248,16 @@ let plan_tier (v : Store.view) =
   else begin
     let rec go l j size =
       let j = ref j and size = ref size in
-      while !j < n && (!j <= !last || rs.(!j).level <= l) do size := !size + Store.run_rows rs.(!j); incr j done;
+      while !j < n && (!j <= !last || rs.(!j).level <= l) do size := !size + run_weight rs.(!j); incr j done;
       if !size <= cap l then Some (!j, l) else go (l + 1) !j !size
     in
-    go rs.(!last).level 0 v.delta.dn
+    go rs.(!last).level 0 (delta_weight v)
   end
 
 (* every run and the delta into one, at a level that holds them *)
 let plan_all (v : Store.view) =
   let rs = v.runs in
-  let size = Array.fold_left (fun n r -> n + Store.run_rows r) v.delta.dn rs in
+  let size = Array.fold_left (fun n r -> n + run_weight r) (delta_weight v) rs in
   let l = ref (Array.fold_left (fun l (r : Store.run) -> max l r.level) 1 rs) in
   while cap !l < size do incr l done;
   Array.length rs, !l
@@ -263,33 +301,37 @@ let inline_only ops =
    it took. A large group (Resolve.resolve_large) is merged at once with the delta and the newest runs into a run
    file, not yet named, while another domain writes its frame's body to the journal (Journal.begin_frame): the batch
    carries both, and the commit finishes the frame, then names the run once the frame is durable, as a background
-   merge's (G12). The writer runs no background merge then, and nothing else appends to the journal meanwhile. *)
-let prepare ?(release = fun (_ : int) -> ()) ?(background = false) ?(ready = fun () -> false) t (reqs : (Resolve.op list * int * string) array) =
+   merge's (G12). The writer runs no background merge then, and nothing else appends to the journal meanwhile.
+   Without [bulk] (a merge or a change of the rules runs beside the writer), a large group is resolved as any other,
+   into the delta, its frame shared with small ones but no other large one. *)
+let prepare ?(release = fun (_ : int) -> ()) ?(background = false) ?(ready = fun () -> false) ?(bulk = true) t (reqs : (Resolve.op list * int * string) array) =
   let body = Buffer.create 1024 in
   let first = t.working.group + 1 in
   let count = ref 0 and groups = ref [] and runs = ref [] and pending = ref None and change = ref None in
   let one = Buffer.create 256 in
-  let results = ref [] and full = ref false and i = ref 0 in
+  let results = ref [] and full = ref false and large = ref false and i = ref 0 in
   (* [ready ()]: a change in the background waits for its install: the prefix stops there, so that the install's last
-     catch-up holds no more groups than it must *)
+     catch-up holds no more groups than it must; or the writes hold their share of the memory *)
   while (not !full) && !i < Array.length reqs && not (!count > 0 && ready ()) do
     let ops, by, why = reqs.(!i) in
-    let large_ops = List.compare_length_with ops !Resolve.large_min >= 0 in
+    let many = List.compare_length_with ops !Resolve.large_min >= 0 in
+    let large_ops = bulk && many in
     (* the result of request i, or None: it waits for the next frame *)
     let r =
       match t.stopped with
       | Some e -> Some (Error e)
       | None when large_ops && !count > 0 -> None
+      | None when many && !large -> None
       | None -> (
         let n = t.working.group + 1 and time = t.disk.now () in
         let t0 = Journal.clock () in
         (* a page of the base that cannot be read fails the group, as on the ordinary path *)
-        let large =
+        let mapped =
           if large_ops then (match Resolve.resolve_large t.working ~n ~time ~by ~why ops with l -> Ok l | exception Pages.Unreadable m -> Error m)
           else Ok None
         in
-        (match large with Ok (Some _) -> Histogram.record large_resolve_us (Journal.clock () - t0) | _ -> ());
-        match large with
+        (match mapped with Ok (Some _) -> Histogram.record large_resolve_us (Journal.clock () - t0) | _ -> ());
+        match mapped with
         | Error m -> Some (Error (Damaged m))
         | Ok (Some l) -> (
           (* the operations are mapped: let them go, so that the collector may reuse their memory (millions of
@@ -351,6 +393,7 @@ let prepare ?(release = fun (_ : int) -> ()) ?(background = false) ?(ready = fun
               runs := w :: !runs;
               pending := p;
               incr count;
+              large := true;
               full := true;
               Some (Ok { group = n; things = !things }))
           | exception Disk.Io m -> (match !failed with Some m -> stop m | None -> lost (Io m))
@@ -370,11 +413,12 @@ let prepare ?(release = fun (_ : int) -> ()) ?(background = false) ?(ready = fun
             Buffer.clear one;
             Group.encode one g;
             if Buffer.length one > !frame_limit then Some (Error (too_large (Buffer.length one)))
-            else if Buffer.length body + Buffer.length one > !frame_limit then None
+            else if Buffer.length body + Buffer.length one > !frame_limit || (!large && large_group g) then None
             else begin
               t.working <- v;
               Buffer.add_buffer body one;
               groups := g :: !groups;
+              if large_group g then large := true;
               incr count;
               Some (Ok { group = n; things = temps })
             end
@@ -386,7 +430,7 @@ let prepare ?(release = fun (_ : int) -> ()) ?(background = false) ?(ready = fun
     | None -> full := true
   done;
   { results = Array.of_list (List.rev !results); groups = !groups; rest = []; body; first; count = !count; after = t.working;
-    runs = !runs; pending = !pending; own = true; change = !change }
+    runs = !runs; pending = !pending; large = !large; own = true; change = !change }
 
 (* ---- A replica's frames ----
    A replica takes its primary's groups as its primary's journal codes them, never resolves a write: [prepare_apply]
@@ -407,9 +451,11 @@ let decode_frame f =
     Error (Damaged (Printf.sprintf "the frame of groups %d to %d does not decode to its groups" f.first (f.first + f.count - 1)))
 
 (* may hold a large group: the writer lets no merge run beside it *)
-let maybe_large gs = List.exists (fun (g : Group.t) -> Array.length g.changes >= !Resolve.large_min) gs
+let maybe_large gs = List.exists large_group gs
 
-let prepare_apply t (f : frame) gs =
+(* [bulk]: a large group merged at once; without it (a merge runs beside the writer), and for a second one of the frame,
+   replayed as any other *)
+let prepare_apply ?(bulk = true) t (f : frame) gs =
   match t.stopped with
   | Some e -> Error e
   | None -> (
@@ -420,9 +466,8 @@ let prepare_apply t (f : frame) gs =
       List.fold_left
         (fun (v : Store.view) (g : Group.t) ->
           if g.n <> v.group + 1 then raise (Journal.Damaged (Printf.sprintf "group %d after group %d: a gap" g.n v.group));
-          match Resolve.replay_large v g with
+          match if bulk && !runs = [] then Resolve.replay_large v g else None with
           | Some (v', facts) ->
-            if !runs <> [] then raise (Journal.Damaged "two large groups in one frame");
             let take, level = plan_large ~extra:facts.n v' in
             let w = Snapshot.merge ~bulk:facts ~sync:false t.disk (Filename.concat t.dir "snapshots") t.id v' ~take ~level (Atomic.get t.at) in
             runs := [ w ];
@@ -438,7 +483,7 @@ let prepare_apply t (f : frame) gs =
       let count = List.length fresh in
       Ok
         { results = [| Ok { group = after.group; things = [] } |]; groups = List.rev fresh; rest = []; body;
-          first = (match fresh with g :: _ -> g.n | [] -> start.group + 1); count; after; runs = !runs; pending = None; own = false; change = None }
+          first = (match fresh with g :: _ -> g.n | [] -> start.group + 1); count; after; runs = !runs; pending = None; large = maybe_large fresh; own = false; change = None }
     | exception Journal.Damaged m -> List.iter (Snapshot.abandon t.disk) !runs; Error (Damaged m)
     | exception Pages.Unreadable m -> List.iter (Snapshot.abandon t.disk) !runs; Error (Damaged m)
     | exception Disk.Io m -> List.iter (Snapshot.abandon t.disk) !runs; Error (Io m)
@@ -517,7 +562,7 @@ let record t l =
     let fresh = List.filter (fun m -> not (List.mem m t.erasures)) l in
     if fresh <> [] then begin
       write_erasures t.disk t.dir (t.keys_left @ t.erasures @ fresh);
-      if t.erasures = [] then (t.erase_since <- t.disk.now (); t.erase_merges <- Atomic.get t.merged_runs);
+      if t.erasures = [] then (t.erase_since <- t.disk.now (); t.erase_merges <- Atomic.get t.due_merges);
       t.erasures <- t.erasures @ fresh
     end;
     ignore (t.on_erase l)
@@ -673,8 +718,9 @@ let install t (w : Snapshot.written) (v : Store.view) =
 
 (* A merge now of every run and the delta, with nothing in flight (working = published). *)
 (* a merge installed, for cepheus status: its time, its run's bytes *)
-let count_merge t (w : Snapshot.written) us =
+let count_merge ?(due = true) t (w : Snapshot.written) us =
   Atomic.incr t.merged_runs;
+  if due then Atomic.incr t.due_merges;
   ignore (Atomic.fetch_and_add t.merged_us us);
   ignore (Atomic.fetch_and_add t.merged_bytes w.bytes)
 
@@ -964,7 +1010,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         let t =
           { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes;
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
-            merged_runs = Atomic.make 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
+            merged_runs = Atomic.make 0; due_merges = Atomic.make 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
             provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; keys_left = []; on_erase;
             on_compacted; forget; meta_wide = wide || !v.wide }
         in
@@ -1054,60 +1100,111 @@ type control = Write of req | Snapshot of req | Apply of req * frame | Wake | Ti
    The writer never stops for a merge: another domain writes the new base's file from the working view of the
    moment (Snapshot.merge), then replays the groups written since onto the new base (the writer keeps them in a
    log), until it is a few hundred behind; the writer then waits for the syncer to be idle (at most one fsync), replays
-   the rest, installs the file (its group is durable now) and switches both views to the new runs. Levels: the delta
-   (level 0, persistent maps) is merged with the newest runs into one run (levels 1, 2, ...: run files). *)
-type ready = Done of Snapshot.written * Store.view * int | Failed
+   the rest, installs the file (its group is durable now) and switches both views to the new runs. When a large group
+   came meanwhile, so that the rest is long, the other domain takes it first (catch_up_more): the writer replays few
+   changes only. Levels: the delta (level 0, persistent maps) is merged with the newest runs into one run (levels 1,
+   2, ...: run files). *)
+type done_ = {
+  dw : Snapshot.written;
+  dv : Store.view;  (* the new lineage *)
+  applied : int;  (* the logged groups it holds, *)
+  acost : int;  (* and their cost *)
+}
+
+type ready = Done of done_ | Failed
 
 type merger = {
   lm : Mutex.t;
   mutable log : Group.t list;  (* groups prepared since the merge started, newest first *)
   mutable logn : int;
-  ready : ready option Atomic.t;  (* the file and the new lineage, and how many logged groups it holds *)
+  mutable logc : int;  (* what the logged groups cost to replay: their changes, and their bytes by [replay_bytes] *)
+  mutable logb : int;  (* their bytes in the journal *)
+  from_bytes : int;  (* the delta the merge took (delta_bytes) *)
+  due : bool;  (* not brought by its texts' bytes alone (t.due_merges) *)
+  ready : ready option Atomic.t;
   mutable dom : (unit -> unit) option;  (* its join (Writers.background: a domain, or a thread of the writer's) *)
   mutable took : int;  (* microseconds from its start to its catch-up, once ready *)
+  mutable behind : int;  (* what the writer replays itself at the switch, at most: [catch_up_cost], doubled each time the
+                            merge's domain catches up again, so that writes that never stop do not put the switch off *)
 }
 
 let merges = Atomic.make 0 (* finished background merges, for the tests and benchmarks *)
 let on_merge : (Store.view -> Store.view -> unit) ref = ref (fun _ _ -> ())
 let catch_up = 256
+let trim_min = 16 lsl 20  (* the delta whose merge gives malloc's free memory back to the system *)
+let catch_up_cost = 4096  (* the writer's part of the catch-up: a few milliseconds *)
+let unbounded = max_int / 2 / catch_up
+let replay_bytes = 256  (* the bytes of texts that cost about a change *)
 
-(* the [n] logged groups after the first [applied], oldest first *)
+(* the logged groups after the first [applied], oldest first, their number, and the cost of the whole log *)
 let after_applied m applied =
   Mutex.lock m.lm;
-  let k = m.logn - applied in
+  let k = m.logn - applied and cost = m.logc in
   let rec take i l acc = if i = 0 then acc else match l with g :: r -> take (i - 1) r (g :: acc) | [] -> acc in
   let gs = take k m.log [] in
   Mutex.unlock m.lm;
-  gs, k
+  gs, k, cost
+
+(* the writer has little to replay after [d] *)
+let caught_up m (d : done_) = Mutex.protect m.lm (fun () -> m.logn - d.applied < catch_up * (m.behind / catch_up_cost) && m.logc - d.acost <= m.behind)
+
+(* on the merge's domain: the groups logged since [d], until few are left *)
+let catching_up m (d : done_) =
+  let d = ref d in
+  while
+    let gs, k, cost = after_applied m !d.applied in
+    let v = List.fold_left Resolve.replay !d.dv gs in
+    d := { !d with dv = v; applied = !d.applied + k; acost = cost };
+    not (caught_up m !d)
+  do () done;
+  !d
 
 let start_merge ?(wake = ignore) ?tier t (from : Store.view) =
   let pos = Atomic.get t.at in
-  let m = { lm = Mutex.create (); log = []; logn = 0; ready = Atomic.make None; dom = None; took = 0 } in
+  let m =
+    { lm = Mutex.create (); log = []; logn = 0; logc = 0; logb = 0; from_bytes = delta_bytes from; due = tier <> None || many_changes from; ready = Atomic.make None; dom = None; took = 0; behind = catch_up_cost }
+  in
   m.dom <-
     Some
       (Writers.background (fun () ->
            try
              let t0 = Journal.clock () in
+             (* the memory of the last merge's delta, freed since: long texts are malloc's, which keeps what is freed *)
+             if m.from_bytes > trim_min then ignore (Fulltext.malloc_trim ());
              let w = merge_begin ~busy:(journal_busy ()) ?tier t from pos in
-             let v = ref w.view and applied = ref 0 in
-             let go = ref true in
-             while !go do
-               let gs, k = after_applied m !applied in
-               List.iter (fun g -> v := Resolve.replay !v g) gs;
-               applied := !applied + k;
-               if k < catch_up then begin
-                 Histogram.record merge_us (Journal.clock () - t0);
-                 m.took <- Journal.clock () - t0;
-                 Atomic.set m.ready (Some (Done (w, !v, !applied)));
-                 go := false
-               end
-             done;
+             let d = catching_up m { dw = w; dv = w.view; applied = 0; acost = 0 } in
+             Histogram.record merge_us (Journal.clock () - t0);
+             m.took <- Journal.clock () - t0;
+             if m.from_bytes > trim_min then ignore (Fulltext.malloc_trim ());
+             Atomic.set m.ready (Some (Done d));
              wake ()
            with e ->
              prerr_endline ("cepheus: background merge failed: " ^ Printexc.to_string e);
              Atomic.set m.ready (Some Failed);
              wake ()));
   m
+
+(* the merge's domain goes on from [d], what it left ready *)
+let catch_up_more ~wake m (d : done_) =
+  m.behind <- 2 * m.behind;
+  Atomic.set m.ready None;
+  match
+    Writers.background (fun () ->
+        (match catching_up m d with
+         | d -> Atomic.set m.ready (Some (Done d))
+         | exception e ->
+           (* what the writer would have met: it takes [d] as it is, and says what fails *)
+           prerr_endline ("cepheus: a merge could not catch up beside the writes: " ^ Printexc.to_string e);
+           m.behind <- unbounded;
+           Atomic.set m.ready (Some (Done d)));
+        wake ())
+  with
+  | join -> m.dom <- Some join
+  | exception _ ->
+    (* no domain nor thread to be had: the writer replays all of it *)
+    m.dom <- None;
+    m.behind <- unbounded;
+    Atomic.set m.ready (Some (Done d))
 
 (* ---- Changes of the rules or the ontology, in the background (the reasoner design, section 5.11; G19;
    spec/RuleChange.tla) ----
@@ -1451,7 +1548,7 @@ type live = {
   mutable joins : (unit -> unit) option;  (* its writer's and syncer's, threads of a writers' domain (Writers.run) *)
   mutable closed : bool;
   mutable merging : merger option;
-  mutable retry : int;  (* after a failed merge, the next waits until the delta has this many changes *)
+  mutable retry : int;  (* after a failed merge, the next waits until the delta weighs this (delta_weight) *)
   follow : follow;
   mutable replica : bool;  (* takes its primary's frames (Apply) and no write; a promotion ends it *)
   raft : bool;  (* a member of a Raft cluster: writes and Apply both, each write's frame proposed before it is written *)
@@ -1566,19 +1663,19 @@ let finish_merge l =
     Option.iter (fun join -> join ()) m.dom;
     l.merging <- None;
     wait_idle l;
-    let failed () = l.retry <- l.e.working.delta.dn + !compact_min in
+    let failed () = l.retry <- delta_weight l.e.working + !compact_min in
     (match Atomic.get m.ready with
-     | Some (Done (w, _, _)) when l.rollback ->
+     | Some (Done { dw = w; _ }) when l.rollback ->
        (* it started from groups that were not committed: abandoned (the working view goes back below) *)
        Snapshot.abandon l.e.disk w
-     | Some (Done (w, v, applied)) when l.e.stopped = None -> (
-       let gs, _ = after_applied m applied in
+     | Some (Done { dw = w; dv = v; applied; _ }) when l.e.stopped = None -> (
+       let gs, _, _ = after_applied m applied in
        match
          let v = List.fold_left Resolve.replay v gs in
          !on_merge l.e.working v;
          install l.e w v
        with
-       | () -> l.retry <- 0; Atomic.incr merges; count_merge l.e w m.took
+       | () -> l.retry <- 0; Atomic.incr merges; count_merge ~due:m.due l.e w m.took
        | exception Disk.Io msg ->
          prerr_endline ("cepheus: a merge could not be installed: " ^ msg);
          Snapshot.abandon l.e.disk w;
@@ -1587,11 +1684,34 @@ let finish_merge l =
          prerr_endline ("cepheus: a merge could not catch up: " ^ msg);
          Snapshot.abandon l.e.disk w;
          failed ())
-     | Some (Done (w, _, _)) -> Snapshot.abandon l.e.disk w
+     | Some (Done { dw = w; _ }) -> Snapshot.abandon l.e.disk w
      | Some Failed -> failed ()
      | None -> ());
     roll_back l;
     Histogram.record switch_us (Journal.clock () - t0)
+
+(* The merge in flight switched to, if it is done; but when a large group came since it was, so that the writer would
+   replay many changes, its domain takes them first. (Not once the database stopped or a rollback waits: nothing is
+   replayed then.) *)
+let switch_if_ready l =
+  match l.merging with
+  | None -> ()
+  | Some m -> (
+    match Atomic.get m.ready with
+    | None -> ()
+    | Some (Done d) when l.e.stopped = None && (not l.rollback) && not (caught_up m d) ->
+      Option.iter (fun join -> join ()) m.dom;
+      catch_up_more ~wake:(fun () -> ignore (submit l Wake)) m d;
+      if m.dom = None then finish_merge l
+    | Some _ -> finish_merge l)
+
+(* what the writes hold in memory while a merge runs: the delta it took, and what came since, as the new delta or as
+   the groups kept for it *)
+let in_memory l =
+  let now = delta_bytes l.e.working in
+  match l.merging with Some m -> max now (m.from_bytes + m.logb) | None -> now
+
+let past_share l = in_memory l > !room * bytes_min ()
 
 (* Raft: nothing in flight, and the working view back if the last proposed frame was not committed (a merge started
    from it abandoned) *)
@@ -1599,14 +1719,15 @@ let settle l =
   wait_idle l;
   if l.rollback then (match l.merging with Some _ -> finish_merge l | None -> roll_back l)
 
-(* The erasures recorded are compacted after the first merge that follows them, or once they waited [erase_within]
+(* The erasures recorded are compacted after the first merge that follows them (one that [compact_min] changes, a large
+   group or a tier brought: not the texts' bytes alone), or once they waited [erase_within]
    seconds (at a tick): with nothing in flight, no change of the rules in the background, nothing waiting for one. A
    failure leaves them recorded, for the next merge or the next open. The writes go on after it, in the journal's old
    segment when the new one could not be made (a full disk); only a journal whose fsync failed takes no more. *)
 let erase_if_due l =
   let t = l.e in
   if t.erasures <> [] && t.stopped = None && l.change = None && l.waiting = [] && (not l.rollback)
-     && (Atomic.get t.merged_runs > t.erase_merges || t.disk.now () - t.erase_since >= !erase_within * 1000)
+     && (Atomic.get t.due_merges > t.erase_merges || t.disk.now () - t.erase_since >= !erase_within * 1000)
   then begin
     finish_merge l;
     wait_idle l;
@@ -1615,7 +1736,7 @@ let erase_if_due l =
       let later m =
         prerr_endline ("cepheus: the erasures could not be compacted, they wait for the next merge: " ^ m);
         t.erase_since <- t.disk.now ();
-        t.erase_merges <- Atomic.get t.merged_runs
+        t.erase_merges <- Atomic.get t.due_merges
       in
       match compact_erasures t with
       | () -> ()
@@ -1632,7 +1753,7 @@ let merge a b =
   Buffer.add_buffer body a.body;
   Buffer.add_buffer body b.body;
   { results = Array.append a.results b.results; groups = b.groups @ a.groups; rest = b.rest @ a.rest; body; first = a.first;
-    count = a.count + b.count; after = b.after; runs = b.runs @ a.runs; pending = None; own = a.own && b.own; change = None }
+    count = a.count + b.count; after = b.after; runs = b.runs @ a.runs; pending = None; large = a.large || b.large; own = a.own && b.own; change = None }
 
 (* a batch to the syncer: while it forces the previous frame, the next one grows: everything that arrived meanwhile goes
    into one frame and one fsync (group commit), within the frame limit; a change in the background logs its groups *)
@@ -1642,7 +1763,7 @@ let hand l b reqs =
   while
     match l.to_sync with
     | Some (b0, _) ->
-      Option.is_some b0.pending || Option.is_some b.pending || b0.runs <> [] || b.runs <> [] || Buffer.length b0.body > max_frame
+      Option.is_some b0.pending || Option.is_some b.pending || (b0.large && b.large) || b0.runs <> [] || b.runs <> [] || Buffer.length b0.body > max_frame
       || Buffer.length b0.body + Buffer.length b.body > !frame_limit
     | None -> false
   do
@@ -1663,12 +1784,15 @@ let to_merge l (b : batch) =
   match l.merging with
   | Some m ->
     Mutex.lock m.lm;
-    m.log <- whole b @ m.log;
+    let gs = whole b in
+    m.log <- gs @ m.log;
     m.logn <- m.logn + b.count;
+    m.logc <- m.logc + (Buffer.length b.body / replay_bytes) + List.fold_left (fun n (g : Group.t) -> n + Array.length g.changes) 0 gs;
+    m.logb <- m.logb + Buffer.length b.body;
     Mutex.unlock m.lm;
-    if Atomic.get m.ready <> None then finish_merge l
+    switch_if_ready l
   | None ->
-    if needs_compaction l.e.working && l.e.working.delta.dn > l.retry && l.e.stopped = None && l.change = None && l.waiting = [] then
+    if needs_compaction l.e.working && delta_weight l.e.working > l.retry && l.e.stopped = None && l.change = None && l.waiting = [] then
       l.merging <- Some (start_merge ~wake:(fun () -> ignore (submit l Wake)) l.e l.e.working)
 
 (* The change's install, by the writer: the groups logged since the background was ready, the asserted part again
@@ -1775,7 +1899,7 @@ let install_change l ch (b : built) =
           Option.iter (fun ro -> Mutex.protect t.pm (fun () -> t.provisional <- (ro.r, ro.file) :: t.provisional); Atomic.incr runs_installed) b.run;
           Atomic.incr changes_done;
           hand l { results = [| Ok { group = n; things = temps } |]; groups = [ g ]; rest; body; first = n; count = 1; after = v; runs = [];
-                   pending = None; own = true; change = None } [| ch.creq |];
+                   pending = None; large = large_group g; own = true; change = None } [| ch.creq |];
           Ok ()
         end
     with
@@ -1871,9 +1995,12 @@ let writer l () =
         (match decode_frame f with
          | Error e -> deliver r (Error e)
          | Ok gs -> (
-           (* a large group merges at once with the newest runs: no merge beside it, nothing in flight *)
-           if maybe_large gs then (finish_merge l; wait_idle l);
-           match prepare_apply l.e f gs with
+           (* a large group merges at once with the newest runs: no merge beside it, nothing in flight; beside a merge,
+              it is replayed as any other. Past their share of the memory, the frames wait for the merge *)
+           if past_share l then finish_merge l;
+           let bulk = l.merging = None in
+           if bulk && maybe_large gs then wait_idle l;
+           match prepare_apply ~bulk l.e f gs with
            | Error e -> deliver r (Error e)
            | Ok b -> hand l b [| r |]; to_merge l b));
         handle rest
@@ -1885,16 +2012,25 @@ let writer l () =
         if l.raft then settle l;
         let ws, rest = split [] items in
         let reqs = Array.of_list ws in
-        (* a large group merges at once with the newest runs: no merge may run beside it; and it writes its frame as it
-           goes: the frame before it must be durable first *)
-        if Array.exists (fun r -> let ops, _, _ = r.w in List.compare_length_with ops !Resolve.large_min >= 0) reqs then begin
+        (* A large group merges at once with the newest runs, so that no merge nor change of the rules may run beside
+           it; and it writes its frame as it goes: the frame before it must be durable first. While one of them runs, it
+           is resolved as any other group instead, into the delta: every write would wait for them behind it. *)
+        let large = Array.exists (fun r -> let ops, _, _ = r.w in List.compare_length_with ops !Resolve.large_min >= 0) reqs in
+        let bulk = large && l.merging = None && l.change = None && l.waiting = [] in
+        if bulk then wait_idle l;
+        (* the writes since the merge in flight started hold what they may of the memory: it ends first, or the change
+           of the rules that keeps one from starting *)
+        if (l.merging <> None || l.change <> None) && past_share l then begin
           finish_change l;
-          finish_merge l;
-          wait_idle l
+          finish_merge l
         end;
         let t0 = Journal.clock () in
-        let ready () = match l.change with Some ch -> Atomic.get ch.out <> None | None -> false in
-        let b = prepare ~release:(fun i -> reqs.(i).w <- ([], 0, "")) ~background:true ~ready l.e (Array.map (fun r -> r.w) reqs) in
+        (* the batch stops there too: at most a group past the share *)
+        let ready () =
+          (match l.change with Some ch -> Atomic.get ch.out <> None | None -> false)
+          || ((l.merging <> None || l.change <> None) && past_share l)
+        in
+        let b = prepare ~release:(fun i -> reqs.(i).w <- ([], 0, "")) ~background:true ~ready ~bulk l.e (Array.map (fun r -> r.w) reqs) in
         Histogram.record prepare_us (Journal.clock () - t0);
         (* the requests the frame did not take go first in the next one *)
         let taken = Array.length b.results in
@@ -1930,7 +2066,7 @@ let writer l () =
         poll_change l;
         handle rest
       | Wake :: rest ->
-        (match l.merging with Some m when Atomic.get m.ready <> None -> finish_merge l | _ -> ());
+        switch_if_ready l;
         poll_change l;
         if l.merging = None then erase_if_due l;
         handle rest
@@ -1940,7 +2076,7 @@ let writer l () =
            before the delta's next [compact_min] changes, as the delta's merges wait ([retry]) *)
         let g = l.e.working.group in
         if g = l.quiet && l.merging = None && l.change = None && l.waiting = [] && l.e.stopped = None && (not l.rollback)
-           && (l.retry = 0 || l.e.working.delta.dn > l.retry) && plan_tier l.e.working <> None
+           && (l.retry = 0 || delta_weight l.e.working > l.retry) && plan_tier l.e.working <> None
         then l.merging <- Some (start_merge ~wake:(fun () -> ignore (submit l Wake)) ~tier:true l.e l.e.working);
         l.quiet <- g;
         if l.merging = None then erase_if_due l;

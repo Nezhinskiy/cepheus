@@ -205,7 +205,9 @@ let p_write w =
           in
           ops, Rng.int w.r 9, why)
     in
-    let b = Engine.prepare e reqs in
+    (* half the time the ordinary way for large groups, as beside a merge: their frames shared with small ones *)
+    let b = Engine.prepare ~bulk:(Rng.bool w.r) e reqs in
+    if List.length (List.filter Engine.large_group b.groups) > 1 then fail w "two large groups in one frame";
     if b.runs <> [] then count "large groups";
     record w b;
     w.p.pending <- [ b ]
@@ -265,9 +267,10 @@ let q_frame w ~first ~count:n ~crc body =
     | Error _ -> count "wrong frames refused (decoding)"; disconnect w
     | Ok gs -> (
       (* a large group: nothing in flight, as the writer does *)
-      if Engine.maybe_large gs then while w.q.pending <> [] do q_commit w done;
+      let bulk = Rng.bool w.r in
+      if bulk && Engine.maybe_large gs then while w.q.pending <> [] do q_commit w done;
       let before = e.working.group in
-      match Engine.prepare_apply e f gs with
+      match Engine.prepare_apply ~bulk e f gs with
       | Ok b -> if b.runs <> [] then count "large groups applied"; w.q.pending <- w.q.pending @ [ b ]
       | Error _ ->
         if e.working.group <> before then fail w "a refused frame changed the replica's state";

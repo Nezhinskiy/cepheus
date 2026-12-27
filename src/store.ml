@@ -1547,7 +1547,9 @@ type chunks = { c0 : int; mutable arr : string array array; mutable count : int 
 
 let chunk_bits = 12
 
-type dict = { chunks : chunks; dcount : int; smap : int SM.t; extra : string IM.t; dnext : int }
+(* [dbytes]: the bytes of the texts interned since the newest run, which the delta holds in memory, those no fact has any
+   more included *)
+type dict = { chunks : chunks; dcount : int; smap : int SM.t; extra : string IM.t; dnext : int; dbytes : int }
 
 (* An entry is a difference from the runs' state, as a small int: bit 0, the fact is in the view; bit 1, it is only
    derived there; bit 2, it is in the runs; bit 3, it is only derived there. So 1 (or 3, derived) is a fact the runs
@@ -1765,7 +1767,7 @@ let of_runs ?(schema = Schema.initial) ?(wide = false) ~group ~next_e runs =
   let c0 = texts_end runs in
   let wide = wide || next_e - 1 > Schema.last_thing || Array.exists (fun r -> r.a.wide) runs in
   { runs; delta = empty_delta; touched = tbits (); ftouched = tbits_empty ();
-    dict = { chunks = new_chunks c0; dcount = c0; smap = SM.empty; extra = IM.empty; dnext = c0 };
+    dict = { chunks = new_chunks c0; dcount = c0; smap = SM.empty; extra = IM.empty; dnext = c0; dbytes = 0 };
     schema; group; next_e; writer = true; erased = false; wide }
 
 let empty () = of_runs ~group:0 ~next_e:Schema.first_thing [||]
@@ -1922,11 +1924,11 @@ let intern v s =
       c.arr.(ci).(k land ((1 lsl chunk_bits) - 1)) <- s;
       let i = c.count in
       c.count <- i + 1;
-      { v with dict = { d with dcount = i + 1; smap = SM.add s i d.smap; dnext = i + 1 } }, i
+      { v with dict = { d with dcount = i + 1; smap = SM.add s i d.smap; dnext = i + 1; dbytes = d.dbytes + String.length s } }, i
     end
     else
       let i = d.dnext in
-      { v with dict = { d with smap = SM.add s i d.smap; extra = IM.add i s d.extra; dnext = i + 1 } }, i
+      { v with dict = { d with smap = SM.add s i d.smap; extra = IM.add i s d.extra; dnext = i + 1; dbytes = d.dbytes + String.length s } }, i
 
 (* The words of p's texts that start with [pre], sorted and distinct: in each run, two binary searches in its text
    order give the stretch (texts compared by their bytes); the delta's texts of p are looked at one by one (at most a
@@ -2019,6 +2021,7 @@ let text_order v p ~desc ~from =
    every text of the view in its run's hash table), and one new view for all. The view is for that merge. *)
 let add_texts v (ss : string array) =
   let d = v.dict and n = Array.length ss in
+  let dbytes = Array.fold_left (fun b s -> b + String.length s) d.dbytes ss in
   if v.writer then begin
     let c = d.chunks in
     if c.count > d.dcount then c.count <- d.dcount;
@@ -2036,12 +2039,12 @@ let add_texts v (ss : string array) =
         c.arr.(ci).(k land ((1 lsl chunk_bits) - 1)) <- s;
         c.count <- c.count + 1)
       ss;
-    { v with dict = { d with dcount = first + n; dnext = first + n } }, first
+    { v with dict = { d with dcount = first + n; dnext = first + n; dbytes } }, first
   end
   else begin
     let first = d.dnext and extra = ref d.extra in
     Array.iteri (fun k s -> extra := IM.add (first + k) s !extra) ss;
-    { v with dict = { d with extra = !extra; dnext = first + n } }, first
+    { v with dict = { d with extra = !extra; dnext = first + n; dbytes } }, first
   end
 
 let float_key f = let b = Bytes.create 8 in Bytes.set_int64_le b 0 (Int64.bits_of_float f); Bytes.unsafe_to_string b
@@ -3380,8 +3383,9 @@ let fork v =
 
 let facts v = Array.fold_left (fun n r -> n + r.a.n - r.t.n) v.delta.dnet v.runs
 
-(* rows of a run: what the merge policy weighs *)
+(* rows of a run, and the bytes of its texts: what the merge policy weighs *)
 let run_rows r = r.a.n + r.t.n
+let run_bytes r = r.a.sblob
 
 (* What a property's facts (w < 0), or a (property, value)'s things, are in a view, for a comparison by identity: two
    views of the same runs ([runs] physically equal) whose stamps are physically equal hold the same such facts (the

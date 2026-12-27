@@ -82,6 +82,8 @@ step() {  # the lines to show, then the command
   exit "$status"
 }
 step 1 env CEPHEUS_TMP="$tmp" $b/unit.exe
+# the writes beside a merge held at its file: large groups in order, long texts within their share of the memory
+step 1 env CEPHEUS_TMP="$tmp" $b/merging.exe
 step 1 $b/reasoning.exe
 step 1 env CEPHEUS_TMP="$tmp" $b/rulechange.exe "${CHANGE_KILLS:-10}"
 # formulas: the language's cases (OpenFormula's and Excel's), rules with expressions and Over against a model, and
