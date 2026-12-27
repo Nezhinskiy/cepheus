@@ -275,7 +275,8 @@ let () =
   ignore (ok (Engine.write l [ Erase (make (), "line") ] 0 ""));
   let runs = Atomic.get l.e.merged_runs in
   let i = ref 0 in
-  C.check (until (fun () -> incr i; ignore (ok (Engine.write l [ Add (x, body, long 10_000 !i) ] 0 "")); l.e.erasures = []) && !i > 200 && !i < 1000)
+  let compacted = until (fun () -> incr i; ignore (ok (Engine.write l [ Add (x, body, long 10_000 !i) ] 0 "")); l.e.erasures = [] || !i = 1000) && l.e.erasures = [] in
+  C.check (compacted && !i > 200)
     "the merges the bytes brought took 500 changes: the erasure is compacted after %d writes" !i;
   C.check (Atomic.get l.e.merged_runs - runs > 2) "by several merges: %d" (Atomic.get l.e.merged_runs - runs);
   Engine.stop l
