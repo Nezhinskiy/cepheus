@@ -98,6 +98,8 @@ let () =
   set runs true;
   let i = ref 0 in
   C.check (until (fun () -> incr i; ignore (ok (Engine.write l (one !i) 0 "")); waits runs)) "a merge starts";
+  (* more changes than those sent beside it: they are no load (the section after this one) *)
+  Engine.compact_min := 5000;
   let merged = Atomic.get Engine.merges and before = (Atomic.get l.e.published).group in
   (* sent while an fsync is held, so that what may share a frame does *)
   set syncs true;
@@ -167,9 +169,50 @@ let () =
   Engine.close r
 
 let with_bytes n f =
-  let b = !Engine.compact_bytes in
+  let b = !Engine.compact_bytes and r = !Engine.room in
   Engine.compact_bytes := n;
-  Fun.protect ~finally:(fun () -> Engine.compact_bytes := b) f
+  Engine.room := 4;
+  Fun.protect ~finally:(fun () -> Engine.compact_bytes := b; Engine.room := r) f
+
+let () =
+  section "a load of large groups beside a merge waits for it, then each is merged at once";
+  (* the case, the bytes that bring a merge (the share is four times that), the groups, the additions of each, their
+     texts, the groups that may go beside the merge at most *)
+  List.iter
+    (fun (name, bytes, groups, n, text, beside) ->
+      with_bytes bytes @@ fun () ->
+      with_sizes ~changes:2000 ~large:200 @@ fun () ->
+      let d = fresh name and runs = gate () and syncs = gate () in
+      let disk = gated runs syncs in
+      let db = Result.get_ok (open_on disk d) in
+      let[@warning "-8"] (Ok [ k; t ]) = declare db [ prop "k" Tint; prop "t" Ttext ] in
+      close db;
+      let l = Engine.start (ok (Engine.open_ disk d)) in
+      let load g = List.init n (fun i -> if text = 0 then Resolve.Add (-(i + 1), k, Value.Int ((g * n) + i)) else Add (-(i + 1), t, Text (Printf.sprintf "%0*d" text ((g * n) + i)))) in
+      set runs true;
+      let i = ref 0 in
+      C.check (until (fun () -> incr i; ignore (ok (Engine.write l (List.init 100 (fun j -> Resolve.Add (-(j + 1), k, Value.Int (-j)))) 0 "")); waits runs)) "%s: a merge starts" name;
+      let merged = Atomic.get l.e.merged_runs in
+      let sent = List.init groups (fun g -> send l (load g)) in
+      let count () = List.length (List.filter (fun r -> answer r <> None) sent) in
+      Unix.sleepf 0.5;
+      C.check (count () = beside) "%s: beside the held merge, %d groups of %d additions, not %d" name beside n (count ());
+      set runs false;
+      let gs = List.map wait sent in
+      C.check (gs = List.init groups (fun i -> List.hd gs + i)) "%s: their groups in the order sent" name;
+      (* merged at once: nothing of the load is in the delta, and no merge ran for it but the one it waited for *)
+      C.check (l.e.working.delta.dn = 0 && Atomic.get l.e.merged_runs = merged + 1) "%s: %d changes in the delta, %d merges" name l.e.working.delta.dn (Atomic.get l.e.merged_runs - merged);
+      let v = Atomic.get l.e.published in
+      C.check (List.length (things v k (Int 0)) >= if text = 0 then 1 else 0) "%s: the first group is there" name;
+      let last = facts l in
+      Engine.stop l;
+      let db = Result.get_ok (open_ d) in
+      C.check (C.F.equal (C.facts_of_view (view db)) last) "%s: reopened, the same facts" name;
+      close db)
+    [ "larger than half a merge's changes", 64 lsl 20, 3, 1100, 0, 0;
+      "two within half of them, then no more", 64 lsl 20, 5, 450, 0, 2;
+      (* 2,000 changes of 330 bytes and one group of 500 x (760 + 1000): room for 2 MiB *)
+      "past the share by their texts", 1 lsl 19, 3, 500, 1000, 1 ]
 
 let long n i = Value.Text (Printf.sprintf "%d %s" i (String.make n 'x'))
 
