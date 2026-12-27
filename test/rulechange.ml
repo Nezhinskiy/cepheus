@@ -89,6 +89,21 @@ let interleavings () =
      C.check (Store.count_prop v b = 39) "every edge copied, those written meanwhile included (%d)" (Store.count_prop v b);
      C.check (List.for_all (fun g -> g < v.group) !gs) "the groups written meanwhile are ordered before the change"
    | Error e -> C.fail "the change: %s" (message e));
+  section "a large group beside a change: confirmed while the change waits, its things under the new rule after";
+  let large = !Resolve.large_min in
+  Resolve.large_min := 60;
+  let res = in_thread (fun () -> define db [ rule "typed" [ { e = x; p = sub; v = y } ] (Give { e = x; p = ty; v = y }) ]) in
+  Unix.sleepf 0.05;
+  let load () = (ok (write db (List.init 80 (fun i -> Resolve.Add (-(i + 1), sub, Link t.(i mod 40)))))).group in
+  let g1 = load () in
+  let g2 = (ok (write db [ Add (t.(0), ty, Link t.(5)) ])).group in
+  let g3 = load () in
+  C.check (Schema.rule_by_name (view db).schema "typed" = None) "the change still waits after two large groups";
+  C.check (g2 = g1 + 1 && g3 = g2 + 1) "in the order sent: %d %d %d" g1 g2 g3;
+  (match res () with
+   | Ok _ -> C.check (exact (view db) && Store.count_prop (view db) ty >= 160) "every loaded thing typed (%d)" (Store.count_prop (view db) ty)
+   | Error e -> C.fail "the change beside large groups: %s" (message e));
+  Resolve.large_min := large;
   Engine.change_pause := 0.3;
   section "a group written meanwhile that writes a fact the change writes: Conflict";
   let id = free_id (view db) in
