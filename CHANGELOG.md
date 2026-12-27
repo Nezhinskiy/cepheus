@@ -67,7 +67,7 @@ For Celestial's knowledge tool:
   behind (a quarter of a small memory limit), the memory it frees goes back to the system, the recent changes a watch resumes from hold a long text by its
   hash, and a connection's requests in flight hold 16 MiB at most. An erasure is
   still compacted after 200,000 changes merged at most, or `erase_within`; the merges that a few long texts bring before
-  that do not compact it.
+  that do not compact it, nor, as before, the loads of large groups merged at once.
 - A text of several pages written again once it is in a run was compared from its start again for each of its pages that
   the cache did not hold: 15 s for 14 MB, and without end where the cache was smaller than the text. Each page is read
   once.

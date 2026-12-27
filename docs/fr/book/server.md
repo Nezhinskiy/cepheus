@@ -156,8 +156,8 @@ name = "stock"
   invoice/client x2] [x1 invoice/client x2] sort column 1 desc limit 20`. De 0 à 3 600 000 (une heure) ; 0 : aucune ligne. Ce que tient la ligne, et comment
   la lire : [les questions et les écritures lentes](production.md#les-questions-et-les-écritures-lentes).
 - `erase_within` : un effacement ([plus bas](#effacement-et-rétention)) est compacté après le premier merge qui le
-  suit (un merge que des changements ont amené, 200 000 depuis le dernier merge de cette sorte, un grand groupe ou un
-  tier ; pas un merge que les octets de quelques longs textes ont amené avant :
+  suit (un merge que des changements ont amené, 200 000 depuis le dernier merge de cette sorte, ou un
+  tier ; pas un merge que les octets de quelques longs textes ont amené avant, ni le chargement d'un grand groupe fusionné d'un coup :
   [limites](limits.md#les-merges-et-les-runs)), et au plus tard au premier tick (chaque seconde) une fois qu'il a attendu ce nombre de secondes : 0 compacte à
   la seconde suivante, au prix d'un merge complet de la base à chaque fois.
 - `idle_close` : une base sur le disque qu'aucune connexion ne tient et que personne n'a utilisée depuis ce nombre de

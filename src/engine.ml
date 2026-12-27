@@ -1777,8 +1777,8 @@ let settle l =
   wait_idle l;
   if l.rollback then (match l.merging with Some _ -> finish_merge l | None -> roll_back l)
 
-(* The erasures recorded are compacted after the first merge that follows them (one that [compact_min] changes, a large
-   group or a tier brought; of those the texts' bytes alone brought, the one by which [compact_min] changes were merged
+(* The erasures recorded are compacted after the first merge that follows them (one that [compact_min] changes or a
+   tier brought, never a load of a large group merged at once; of those the texts' bytes alone brought, the one by which [compact_min] changes were merged
    since the last counted: t.due_merges), or once they waited [erase_within]
    seconds (at a tick): with nothing in flight, no change of the rules in the background, nothing waiting for one. A
    failure leaves them recorded, for the next merge or the next open. The writes go on after it, in the journal's old

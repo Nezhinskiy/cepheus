@@ -135,8 +135,8 @@ name = "stock"
   ok: find give x0 x1 where [x0 invoice/status ?] [x0 invoice/client x2] [x1 invoice/client x2] sort column 1 desc
   limit 20`. 0 to 3,600,000 (an hour); 0: no line. What the line holds, and how to read it: [slow questions and writes](production.md#slow-questions-and-writes).
 - `erase_within`: an erasure ([below](#erasure-and-retention)) is compacted after the first merge that follows it
-  (one that changes brought, 200,000 of them since the last such merge, a large group or a tier; not one that the bytes
-  of a few long texts brought before that: [limits](limits.md#merges-and-runs)),
+  (one that changes brought, 200,000 of them since the last such merge, or a tier; not one that the bytes of a few long
+  texts brought before that, nor a load of a large group merged at once: [limits](limits.md#merges-and-runs)),
   and at the latest at the first tick (every second) once it has waited this many seconds: 0 compacts at the next
   second, at the price of a full merge of the database each time.
 - `idle_close`: a database on the disk that no connection holds and that nobody used for this many seconds is closed,

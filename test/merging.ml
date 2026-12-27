@@ -78,7 +78,7 @@ let with_sizes ~changes ~large f =
 
 let fresh name =
   let d = Filename.concat dir name in
-  sh "rm -rf %s && mkdir -p %s" d d;
+  sh "rm -rf %s && mkdir -p %s" (Filename.quote d) (Filename.quote d);
   d
 
 let () =
@@ -114,7 +114,7 @@ let () =
     C.check (groups = List.init 8 (fun i -> before + 1 + i)) "their groups in the order sent: %s after %d" (String.concat " " (List.map string_of_int groups)) before;
     (* the files as a SIGKILL would leave them now *)
     let now = facts l in
-    sh "cp -r %s %s-killed && rm -f %s-killed/lock" d d d;
+    sh "cp -r %s %s && rm -f %s" (Filename.quote d) (Filename.quote (d ^ "-killed")) (Filename.quote (d ^ "-killed/lock"));
     let e = ok (Engine.open_ Disk.real (d ^ "-killed")) in
     C.check (e.working.group = before + 8) "killed beside the merge: group %d, not %d" (before + 8) e.working.group;
     C.check (C.F.equal (C.facts_of_view e.working) now) "killed beside the merge: the same facts";
@@ -282,5 +282,5 @@ let () =
   Engine.stop l
 
 let () =
-  sh "rm -rf %s" dir;
+  sh "rm -rf %s" (Filename.quote dir);
   C.finish "merging"
