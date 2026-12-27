@@ -7,6 +7,7 @@
    - at: before a rename, the old facts under the new name; past the cap, Too_old with the oldest group reached;
      an erased value reads missing, the view's erased set (on a fork, and on a disk database after its compaction);
    - groups: by, why's prefix, time, numbers and things against a filter of every group, page after page;
+   - without: a view without some things is the rules' least model of the asserted facts that name none of them;
    - revert: a group's asserted changes undone, its derived facts following; a later change a conflict naming its
      group, partial leaving it; several groups at once; restore: a thing as it was at a group. *)
 
@@ -393,6 +394,88 @@ let past_tidied () =
   C.check (not (Weak.check first 0)) "tidy: the view before is freed when the next is made";
   C.check (Atomic.get History.undone_since < 100) "tidy: counted anew (%d)" (Atomic.get History.undone_since)
 
+(* a view without some things, against the definition: the rules' least model (Check.least, naive) of the asserted
+   facts that name none of them; on a fork and on a disk database of a run and a delta *)
+let without_random seeds =
+  section "without: the rules' least model of what is written of the other things";
+  let hidden = ref 0 and kept = ref 0 in
+  for seed = 1 to seeds do
+    let r = Rng.make (1000 + seed) in
+    let try_on what db ps ~halfway =
+      let seen = Hashtbl.create 64 in
+      workload r db ps 30 seen;
+      halfway ();
+      workload r db ps 20 seen;
+      let rules = [ knows ps; big ps; best ps ] in
+      ignore (ok "define" (define db rules));
+      let v = view db in
+      let things = List.sort_uniq compare (List.map (fun (e, _, _, _) -> e) (states v)) in
+      (* a fact both written and given by a rule *)
+      (match List.find_opt (fun (_, p, _, st) -> p = ps.known && st = 2) (states v) with
+       | Some (e, p, x, _) -> ignore (ok "known" (write db [ Add (e, p, x) ]))
+       | None -> ());
+      let v = view db in
+      let before = states v in
+      let few = List.filter (fun _ -> Rng.int r 4 = 0) things in
+      List.iter
+        (fun out ->
+          let names (e, _, x) = List.mem e out || match x with Value.Link t -> List.mem t out | _ -> false in
+          let left = List.filter_map (fun (e, p, x, st) -> if st = 1 && not (names (e, p, x)) then Some (e, p, x) else None) before in
+          let model = C.least rules (C.F.of_list left) in
+          let ops = ok "without" (without_ops v out) in
+          C.check (List.length ops = List.length (List.filter (fun (e, p, x, st) -> st = 1 && names (e, p, x)) before)) "%s: each fact taken away once" what;
+          let f = fork v in
+          if ops <> [] then ignore (ok "written" (write f ops));
+          let got = C.user_facts (view f) in
+          C.check (C.F.equal got model) "%s without %s: %s" what (String.concat " " (List.map string_of_int out)) (C.show_diff got model);
+          C.check (not (C.F.exists names got)) "%s: a thing left out is named" what;
+          hidden := !hidden + List.length before - C.F.cardinal got;
+          kept := !kept + C.F.cardinal got;
+          C.check (states (view db) = before) "%s: the database as it was" what)
+        [ []; few; List.filteri (fun i _ -> i < 1) things; things ]
+    in
+    let f = fork empty in
+    try_on (Printf.sprintf "seed %d: fork" seed) f (declare_all f) ~halfway:ignore;
+    let dir = C.tmpdir (Printf.sprintf "without-%d" seed) in
+    let db = ok "open" (open_ dir) in
+    try_on (Printf.sprintf "seed %d: disk" seed) db (declare_all db) ~halfway:(fun () -> ok "snapshot" (snapshot db));
+    close db;
+    C.rmrf dir
+  done;
+  C.check (!hidden > 0 && !kept > 0) "without: something was left out (%d facts) and something stayed (%d)" !hidden !kept
+
+let without_edges () =
+  section "without: a schema's number, a thing with no fact, the cap, a class of equal things, a retired property";
+  let db = fork empty in
+  let[@warning "-8"] [ mail; likes ] = ok "declare" (declare db [ prop "p/mail" Ttext; prop ~many:true "p/likes" Tlink ]) in
+  let rc = ok "w" (write db [ Add (-1, mail, Text "m"); Add (-2, mail, Text "m"); Add (-1, likes, Link (-3)); Add (-3, mail, Text "z"); Add (-3, likes, Link (-3)) ]) in
+  let a = thing rc (-1) and b = thing rc (-2) and z = thing rc (-3) in
+  let v = view db in
+  C.check (match without_ops v [ mail ] with Error (Invalid _) -> true | _ -> false) "a property: invalid";
+  C.check (match without_ops v [ 3 ] with Error (Invalid _) -> true | _ -> false) "a system thing: invalid";
+  C.check (without_ops v [ z + 50 ] = Ok [] && without_ops v [] = Ok []) "nothing said, nothing taken away";
+  C.check (List.length (ok "z" (without_ops v [ z; z ])) = 3) "a thing linked to itself: each fact once";
+  C.check (match Without.ops ~cap:2 v [ z ] with Error (Too_many 2) -> true | _ -> false) "past the cap: too many";
+  C.check (match Without.ops ~cap:3 v [ z ] with Ok _ -> true | _ -> false) "at the cap: made";
+  (* a and b one by their mail: without b, a is itself again, its own facts there *)
+  ignore (ok "one mail" (define db [ { name = "one"; vars = 3; where = [ { e = Var 0; p = mail; v = Var 2 }; { e = Var 1; p = mail; v = Var 2 } ]; ranges = []; head = Give { e = Var 0; p = Schema.p_same; v = Var 1 } } ]));
+  let v = view db in
+  C.check (List.mem b (same v a)) "a and b are one";
+  let f = fork v in
+  ignore (ok "without b" (write f (ok "b" (without_ops v [ b ]))));
+  C.check (same (view f) a = [ a ]) "without b, a is itself";
+  C.check (values (view f) a mail = [ Text "m" ] && values (view f) a likes = [ Link z ]) "a's own facts stay";
+  C.check (values (view f) b mail = []) "nothing is said of b";
+  (* a retired property is read by nothing: its facts are no obstacle *)
+  let db = fork empty in
+  let[@warning "-8"] [ n; m ] = ok "declare" (declare db [ prop "q/n" Tint; prop "q/m" Tint ]) in
+  let x = thing (ok "x" (write db [ Add (-1, n, Int 1); Add (-1, m, Int 2) ])) (-1) in
+  ok "drop" (migrate db [ Drop "q/n" ]);
+  let f = fork (view db) in
+  (match without_ops (view db) [ x ] with
+   | Ok ops -> C.check (match write f ops with Ok _ -> values (view f) x m = [] | Error e -> C.fail "retired: %s" (Cepheus.message e); false) "a thing with a dropped property left out"
+   | Error e -> C.fail "retired: %s" (Cepheus.message e))
+
 let () =
   let seeds = ref 6 in
   Arg.parse [ ("--seeds", Arg.Set_int seeds, "N random workloads") ] ignore "history [--seeds N]";
@@ -403,6 +486,8 @@ let () =
   past_tidied ();
   at_erased ();
   groups_filters (max 1 (!seeds / 2));
+  without_random !seeds;
+  without_edges ();
   revert_tests ();
   restore_tests ();
   C.finish "history"

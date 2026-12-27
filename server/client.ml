@@ -938,14 +938,16 @@ let no_history v = Printf.sprintf "views and the history need protocol 16: this 
 let unexpected what r = Error (match result r with Error e -> e | Ok _ -> { code = "protocol"; message = "an unexpected reply to " ^ what })
 
 (* [view c db ~at ()]: the database as it was after group [at], read only; without [at], a fork of it now with these
-   rules defined and these operations written, where the writes made through it stay (Suppose). A database to read
+   rules defined and these operations written, where the writes made through it stay (Suppose); [without], the facts
+   of these things and the links to them taken away first. A database to read
    at the server (never followed here), held by this connection: [unview] closes it, as the connection's end and 600
    s unused do. *)
-let view c db ?at ?(ops = []) ?(rules = []) () =
+let view c db ?at ?(ops = []) ?(rules = []) ?(without = []) () =
   if c.spoken < 16 then Error { code = "invalid"; message = no_history c.spoken }
+  else if List.exists (fun e -> e < 0) without then Error { code = "invalid"; message = "a view is made without things the database has, not new ones" }
   else
     let rules = List.map (fun (r : Rules.t) -> r.name, Rules.to_text r) rules in
-    match read_call c (Wire.View { db = db.handle; at; ops; rules }) with
+    match read_call c (Wire.View { db = db.handle; at; ops; rules; without }) with
     | Wire.Viewed id -> Ok { db with handle = id; group = Option.value at ~default:db.group; local = None; wants_local = false }
     | r -> unexpected "View" r
 

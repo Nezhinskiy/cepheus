@@ -802,7 +802,8 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 ### Les vues d'une connexion (protocole 16)
 
 Une **vue** est une base qu'une connexion lit à part de la base maintenant : la base telle qu'elle était après un groupe
-passé (`At` en Cesia), ou un fork d'elle maintenant où les écritures restent (`Suppose`). `View` en fait une et donne
+passé (`At` en Cesia), ou un fork d'elle maintenant où les écritures restent (`Suppose`), sans
+ce qui est écrit de certaines choses ni les liens vers elles si on le demande. `View` en fait une et donne
 son id, à partir de $2^{30}$, qu'une requête suivante nomme à la place du handle d'une base : `Get`, `Find`, `Watch`,
 `Why`, les requêtes RDF, et `Write` pour un fork (une vue passée est en lecture seule : `invalid`, « a past view is
 read-only »).

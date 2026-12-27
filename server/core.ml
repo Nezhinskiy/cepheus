@@ -1196,9 +1196,13 @@ let view_write c ~id ~kind d h ~by ~why ops =
         | exception View_full m -> err c ~id ~kind "too_large" "%s" m
         | exception Pages.Unreadable m -> err c ~id ~kind "damaged" "%s" m))
 
-(* View: a past view (at), or a fork now with these rules and operations (Suppose) *)
-let view_open c ~id ~kind d ~at ~ops ~rules =
+(* View: a past view (at), or a fork now (Suppose) without the facts of some things and the links to them, then with
+   these rules and operations. Leaving things out writes nothing, so a token that only reads may ask it; one with
+   rights per kind is refused when a fact to take away is of a kind it may not read (as Revert and Restore: it would
+   learn from what is gone what those facts gave), before anything is computed *)
+let view_open c ~id ~kind d ~at ~ops ~rules ~without =
   match at with
+  | Some _ when without <> [] -> err c ~id ~kind "invalid" "a past view is read-only: a view without things is made of the database now"
   | Some n -> (
     match history_source d with
     | None -> err c ~id ~kind "invalid" "%s keeps no history on this server" d.name
@@ -1220,9 +1224,20 @@ let view_open c ~id ~kind d ~at ~ops ~rules =
     | Some m -> err c ~id ~kind "invalid" "%s" m
     | None -> (
       let rules = List.filter_map Result.to_option parsed in
-      match Cepheus.define_ops v rules with
-      | Error e -> let code, m = Wire.code_of_error e in err c ~id ~kind code "%s" m
-      | Ok (defs, _) -> (
+      let gone =
+        match Without.ops ~cap:!History.cap v without with
+        | exception Pages.Unreadable m -> Error ("damaged", m)
+        | Error (Too_many cap) -> Error ("too_large", Printf.sprintf "a Suppose view holds %d changes at most: the things to leave out have more facts" cap)
+        | Error (Failed e) -> Error (Wire.code_of_error (Engine.of_resolve e))
+        | Ok gone ->
+          let readable = reads_of c d v in
+          if List.exists (function Resolve.Retract (_, p, _) -> not (readable p) | _ -> false) gone then
+            Error ("denied", "the things to leave out have facts this token may not read: a token that reads them asks for this view")
+          else Ok gone
+      in
+      match Result.bind gone (fun gone -> match Cepheus.define_ops v rules with Ok (defs, _) -> Ok (gone, defs) | Error e -> Error (Wire.code_of_error e)) with
+      | Error (code, m) -> err c ~id ~kind code "%s" m
+      | Ok (gone, defs) -> (
         (* a view's changes: those written, and those derived from them *)
         let size = ref 0 in
         let resolve v ops =
@@ -1231,7 +1246,7 @@ let view_open c ~id ~kind d ~at ~ops ~rules =
             | Ok (v', g, _) -> size := !size + Array.length g.changes; Ok v'
             | Error e -> Error e
         in
-        let want = List.length defs + List.length ops in
+        let want = List.length gone + List.length defs + List.length ops in
         match match write_bounds v ops with Some (code, m) -> Error (code, m) | None -> Ok () with
         | Error (code, m) -> err c ~id ~kind code "%s" m
         | Ok () when want > !History.cap -> err c ~id ~kind "too_large" "a Suppose view holds %d changes at most, not %d" !History.cap want
@@ -1240,7 +1255,7 @@ let view_open c ~id ~kind d ~at ~ops ~rules =
           match match c.rights.(d.index) with Some (Tokens.Kinds _ as r) when ops <> [] -> unaddable c d.index v r ops | _ -> None with
           | Some m -> give c.srv want; err c ~id ~kind "denied" "%s of %s" m d.name
           | None -> (
-            match Result.bind (resolve v defs) (fun v -> resolve v ops) with
+            match Result.bind (Result.bind (resolve v gone) (fun v -> resolve v defs)) (fun v -> resolve v ops) with
             | Ok v -> give c.srv (want - !size); hold c ~id ~kind d ~past:false ~from ~size:!size v
             | Error e -> give c.srv want; let code, m = Wire.code_of_error (Engine.of_resolve e) in err c ~id ~kind code "%s" m
             | exception Pages.Unreadable m -> give c.srv want; err c ~id ~kind "damaged" "%s" m)))))
@@ -1765,7 +1780,7 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
           (match readable c ~id ~kind v.db with
            | None -> ()
            | Some d when v.at = None && (v.ops <> [] || v.rules <> []) && writable c ~id ~kind v.db = None -> ignore d
-           | Some d -> view_open c ~id ~kind d ~at:v.at ~ops:v.ops ~rules:v.rules);
+           | Some d -> view_open c ~id ~kind d ~at:v.at ~ops:v.ops ~rules:v.rules ~without:v.without);
           Continue
         | _, Wire.Unview vid -> unview c ~id ~kind vid; Continue
         | _, Wire.Groups g ->

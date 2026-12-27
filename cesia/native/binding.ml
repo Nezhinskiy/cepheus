@@ -2048,22 +2048,35 @@ let at ctx a =
       | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
     | Server s -> (
       history_at name s.conn s.vid;
-      match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = Some n; ops = []; rules = [] }) with
+      match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = Some n; ops = []; rules = []; without = [] }) with
       | Wire.Viewed id -> C.ok ctx (view_handle d (Server { conn = s.conn; cdb = s.cdb; dbname = s.dbname; vid = id; vro = true }))
       | rep -> server_error rep name)
   with Refused (code, m) -> failure ctx code m
 
-(* suppose(db): a fork of the database now, where writes and rules stay (Suppose defines and writes through it) *)
+(* suppose(db, without): a fork of the database now, the facts of the things of [without] and the links to them taken
+   away (Without), where writes and rules stay (Suppose defines and writes through it). A fork's history starts after
+   what was taken away: it says nothing of it *)
 let suppose ctx a =
   let name = "cepheus.Suppose" in
   try
     let d = db_of ctx name a.(0) in
+    let without = Array.to_list (Array.map (int ctx name) (list_of ctx name a.(1))) in
+    if List.exists (fun e -> e < 0) without then refuse "invalid" "%s: a view is made without things the database has, not new ones" name;
     match d.src with
-    | Fork f -> C.ok ctx (view_handle d (Fork { fv = Store.fork f.fv; fhub = None; kept = History.kept_from f.fv.group; fro = false }))
+    | Fork f ->
+      let fv = Store.fork f.fv in
+      let fv =
+        match Without.ops ~cap:!History.cap fv without with
+        | Error (Too_many cap) -> refuse "too_large" "a Suppose view holds %d changes at most: the things to leave out have more facts" cap
+        | Error (Failed e) -> let code, m = resolve_code e in refuse code "%s" m
+        | exception Pages.Unreadable m -> refuse "damaged" "%s" m
+        | Ok ops -> (match Without.apply fv ops ~time:(Disk.real.now ()) with Ok (v, _) -> v | Error e -> let code, m = resolve_code e in refuse code "%s" m)
+      in
+      C.ok ctx (view_handle d (Fork { fv; fhub = None; kept = History.kept_from fv.group; fro = false }))
     | Server s -> (
       if s.conn.cl.spoken < 16 then refuse "invalid" "%s" (Client.no_history s.conn.cl.spoken);
       if s.vid > 0 then refuse "invalid" "%s: a view of a view: name the database" name;
-      match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = None; ops = []; rules = [] }) with
+      match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = None; ops = []; rules = []; without }) with
       | Wire.Viewed id -> C.ok ctx (view_handle d (Server { conn = s.conn; cdb = s.cdb; dbname = s.dbname; vid = id; vro = false }))
       | rep -> server_error rep name)
   with Refused (code, m) -> failure ctx code m
@@ -3219,6 +3232,6 @@ let () =
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
       "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "formulaSteps", 2, 2, formula_steps; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why;
-      "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 1, 1, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore;
+      "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 2, 2, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore;
       "rdfLoad", 8, 8, rdf_load; "rdfLoads", 1, 1, rdf_loads; "rdfDump", 5, 5, rdf_dump;
       "rdfModule", 4, 4, rdf_module ]

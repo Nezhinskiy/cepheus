@@ -1,10 +1,12 @@
 (* The history from Cesia, on forks of Empty: a thing's history, a past view read only, a revert and the conflict of a
-   later change, a restore, and Suppose's hypotheses, the EL reasoner's DL query among them. A fork keeps its own
+   later change, a restore, and Suppose's hypotheses, the EL reasoner's DL query among them, and its views without some
+   things. A fork keeps its own
    groups from its first history request on; a server reads its journal (test/cesia-know.ce runs the same there). *)
 use cesia/cepheus
 use cesia/cepheus/owl
 use cesia/cepheus/dl
 use std/bug
+use std/dict
 use std/list
 use std/result
 use std/text
@@ -139,4 +141,91 @@ defn isSupposeWithElAnswersADlQuery()
   bug.Assert(value.Equal(ofType(db), []), "the database has no Q")
   cepheus.Close(s)
   true
+end
+
+Desk = cepheus.Kind("desk", {Owner: cepheus.Link(many = true), Works: cepheus.Link(many = true), At: cepheus.Link(many = true)})
+
+defn desks()
+  (** x's owner is Léa, who works in Lyon; the rule at: a thing is where its owner works. *)
+  db = cepheus.Fork(cepheus.Empty, [Desk, Page])?
+  located = cepheus.Rule("at", 3, (d, p, l) -> {Where: [[d, Desk.Owner, p], [p, Desk.Works, l]], Then: [d, Desk.At, l]})
+  cepheus.Define([located], db)?
+  n(k) = cepheus.New(k)
+  t = cepheus.Write([
+    cepheus.Add(n(1), Page.Title, "x"), cepheus.Add(n(2), Page.Title, "Léa"), cepheus.Add(n(3), Page.Title, "Lyon"), cepheus.Add(n(4), Page.Title, "Bo"),
+    cepheus.Add(n(1), Desk.Owner, n(2)), cepheus.Add(n(2), Desk.Works, n(3))], db)?.Things
+  result.Ok({Db: db, X: t[1], Lea: t[2], Lyon: t[3], Bo: t[4]})
+end
+
+defn values(x, p, db)
+  (** The things y of [x, p, y], the smallest first. *)
+  list.Sort([r.Y for r in cepheus.Find(1, (y) -> {Where: [[x, p, y]], Give: {Y: y}}, db)?])
+end
+
+defn isViewWithoutAThing()
+  u = desks()?
+  v = cepheus.Suppose(u.Db, without = [u.Lea])?
+  bug.Assert(cepheus.Why([u.X, Desk.At, u.Lyon], v)? == missing, "what followed from her is gone")
+  bug.Assert(value.Equal(values(u.X, Desk.Owner, v), []) and value.Equal(values(u.Lea, Desk.Works, v), []), "no fact names her")
+  bug.Assert(cepheus.Get(Page, u.Lea, v)? == missing, "read as a thing that was never there")
+  cepheus.Close(v)
+  bug.Assert(value.Equal(values(u.X, Desk.At, u.Db), [u.Lyon]) and value.Equal(values(u.X, Desk.Owner, u.Db), [u.Lea]), "all of it holds in the database")
+  value.Equal(values(u.Lea, Desk.Works, u.Db), [u.Lyon])
+end
+
+defn names(proof, thing)
+  (** Whether a proof names the thing. *)
+  if thing in proof.Fact
+    true
+  else
+    value.Len([p for p in dict.GetOr("From", [], proof) if names(p, thing)]) > 0
+  end
+end
+
+defn isViewWithoutKeepsOtherProofs()
+  u = desks()?
+  cepheus.Write([cepheus.Add(u.X, Desk.Owner, u.Bo), cepheus.Add(u.Bo, Desk.Works, u.Lyon)], u.Db)?
+  v = cepheus.Suppose(u.Db, without = [u.Lea])?
+  proof = cepheus.Why([u.X, Desk.At, u.Lyon], v)?
+  bug.Assert(proof != missing and proof.Rule == "at", "Bo's facts give it")
+  bug.Assert(names(proof, u.Bo) and not names(proof, u.Lea), "the proof names Bo, not Léa")
+  both = cepheus.Suppose(u.Db, without = [u.Lea, u.Bo])?
+  cepheus.Why([u.X, Desk.At, u.Lyon], both)? == missing
+end
+
+defn isViewWithoutThenWrites()
+  u = desks()?
+  Care = cepheus.Rule("care", 2, (d, p) -> {Where: [[d, Desk.Owner, p]], Then: [d, Desk.Works, p]})
+  v = cepheus.Suppose(u.Db, [cepheus.Add(u.X, Desk.Owner, u.Lea), cepheus.Add(u.Lea, Page.Title, "Lé")], [Care], without = [u.Lea])?
+  bug.Assert(cepheus.Get(Page, u.Lea, v)?.Title == "Lé", "the operations are written after")
+  bug.Assert(value.Equal(values(u.X, Desk.Works, v), [u.Lea]), "with the rules given")
+  value.Equal(values(u.X, Desk.At, v), []) and cepheus.Get(Page, u.Lea, u.Db)?.Title == "Léa"
+end
+
+defn isViewWithoutAbsence()
+  (** A Not reads what is left: a desk whose only owner is left out has none. *)
+  u = desks()?
+  Alone = cepheus.Kind("alone", {Free: cepheus.Bool(many = true)})
+  cepheus.Declare([Alone], u.Db)?
+  free = cepheus.Rule("free", 2, (x, y) -> {Where: [[x, Page.Title, "x"], cepheus.Not([x, Desk.Owner, y])], Then: [x, Alone.Free, true]})
+  cepheus.Define([free], u.Db)?
+  v = cepheus.Suppose(u.Db, without = [u.Lea])?
+  bug.Assert(value.Equal(cepheus.Get(Alone, u.X, v)?.Free, [true]), "free in the view")
+  got = cepheus.Get(Alone, u.X, u.Db)?
+  got == missing or value.Equal(got.Free, [])
+end
+
+defn isViewWithoutSaysNothing()
+  (** The view's own history says nothing of what was left out, and a number that is no thing is refused. *)
+  u = desks()?
+  cepheus.Groups({Limit: 1}, u.Db)?
+  v = cepheus.Suppose(u.Db, without = [u.Lea])?
+  bug.Assert(value.Equal(cepheus.History([u.Lea], v)?.Groups, []), "no group of the view names her")
+  now = cepheus.Groups({Limit: 1}, v)
+  bug.Assert(result.IsOk(now), "the view's groups are its own")
+  schema = cepheus.Suppose(u.Db, without = [20])
+  bug.Assert(result.IsErr(schema) and schema.Error.Code == "invalid", "a property's number is no thing")
+  bug.Assert(result.IsErr(cepheus.Suppose(u.Db, without = [cepheus.New(1)])), "nor a new thing")
+  same = cepheus.Suppose(u.Db, without = [])?
+  value.Equal(values(u.X, Desk.At, same), [u.Lyon])
 end

@@ -607,9 +607,22 @@ At(group, db) = at(db, group)
 
       q = cepheus.Suppose(db, [cepheus.Add(lyon, Place.Name, "Lyon")])?
       cepheus.Get(Place, lyon, q)?.Name --> "Lyon"
-      cepheus.Close(q) *)
-defn Suppose(db, ops = [], rules = [])
-  v = suppose(db)?
+      cepheus.Close(q)
+
+    without, a list of things, makes a view in which nothing is said of them: every fact a program wrote about one of
+    them, and every link to one, is taken away first, before the rules and the operations. What follows from those
+    facts alone is gone; a deduction that another proof gives stays, and Why gives that proof. So the view answers a
+    reader who may not see these things: its lists, its counts and its deductions are those of what is left. A rule
+    that names a thing itself (its number in Then) still gives it. A link counts by its number, also one that names a
+    thing of another database (outside = true). A property or a rule is an Err of Code "invalid". It needs the right
+    to read alone; a token with rights per kind that may not read one of the facts to take away gets an Err of Code
+    "denied". A view holds 1,000,000 changes at most, the facts taken away among them: an Err of Code "too_large" past
+    them.
+
+      q = cepheus.Suppose(db, without = [lea])?
+      cepheus.Find(1, (x) -> {Where: [[x, Device.Owner, lea]], Give: {X: x}}, q)? --> [] *)
+defn Suppose(db, ops = [], rules = [], without = [])
+  v = suppose(db, without)?
   if not isNone(rules)
     made = define(v, rules)
     if result.IsErr(made)

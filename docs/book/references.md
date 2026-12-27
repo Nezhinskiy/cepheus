@@ -612,6 +612,10 @@ the authors' page), and what Cepheus took from it. Every entry was checked again
   contents list gives F. Baader, C. Lutz, S. Brandt)
   — Ranges: the filler of an existential on a right side taken with the property's ranges, complete under OWL 2 EL's
   restriction on ranges and chains.
+- **[Baader 2012]** F. Baader, M. Knechtel, R. Peñaloza. Context-dependent Views to Axioms and Consequences of Semantic
+  Web Ontologies. *Journal of Web Semantics* 12–13, 22–40, 2012. https://doi.org/10.1016/j.websem.2011.11.006
+  — each reader's entailments: those with a justification whose axioms they may all see; what a `Suppose` view
+  `without` some things keeps.
 - **[Kazakov 2011]** Y. Kazakov, M. Krötzsch, F. Simančík. Concurrent Classification of EL Ontologies. *ISWC* 2011,
   LNCS 7031, 305–320. https://doi.org/10.1007/978-3-642-25073-6_20
   — Saturation on several workers: a context processed by one worker at a time, conclusions sent to the other

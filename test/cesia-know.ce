@@ -19,6 +19,7 @@ url = sys.Env("CEPHEUS_KNOW")
 token = sys.Env("CEPHEUS_TOKEN")
 kinds = sys.Env("CEPHEUS_KNOW_KINDS")
 nordf = sys.Env("CEPHEUS_KNOW_NORDF")
+reads = sys.Env("CEPHEUS_KNOW_READ")
 Client = cepheus.Kind("client", {Name: cepheus.Text()})
 Computer = cepheus.Kind("computer", {Name: cepheus.Text(), Bought: cepheus.Date()})
 
@@ -349,6 +350,51 @@ defn modules()
   result.Ok(c)
 end
 
+defn without()
+  (** Suppose without some things at a server: what followed from them alone is gone, the rest stays; a token of rights
+      per kind that may not read one of their facts is refused. *)
+  c = []
+  Desk = cepheus.Kind("desk", {Owner: cepheus.Link(many = true), Works: cepheus.Link(many = true), At: cepheus.Link(many = true)})
+  db = cepheus.Connect(url, [Client, Desk], token = token)?
+  place = cepheus.Rule("desk/at", 3, (d, p, l) -> {Where: [[d, Desk.Owner, p], [p, Desk.Works, l]], Then: [d, Desk.At, l]})
+  cepheus.Define([place], db)?
+  n(k) = cepheus.New(k)
+  t = cepheus.Write([
+    cepheus.Add(n(1), Client.Name, "x"), cepheus.Add(n(2), Client.Name, "Léa"), cepheus.Add(n(3), Client.Name, "Lyon"),
+    cepheus.Add(n(4), Client.Name, "Bo"), cepheus.Add(n(1), Desk.Owner, n(2)), cepheus.Add(n(2), Desk.Works, n(3))], db)?.Things
+  x = t[1]
+  lea = t[2]
+  lyon = t[3]
+  bo = t[4]
+  located(d) = cepheus.Why([x, Desk.At, lyon], d)? != missing
+  count(a, p, d) = value.Len(cepheus.Find(1, (y) -> {Where: [[a, p, y]], Give: {Y: y}}, d)?)
+  v = cepheus.Suppose(db, without = [lea])?
+  c = check(not located(v) and count(x, Desk.Owner, v) == 0 and count(lea, Desk.Works, v) == 0, "without: nothing said of her, nothing that followed", c)
+  c = check(located(db) and count(x, Desk.Owner, db) == 1, "without: the database untouched", c)
+  cepheus.Close(v)
+  cepheus.Write([cepheus.Add(x, Desk.Owner, bo), cepheus.Add(bo, Desk.Works, lyon)], db)?
+  v = cepheus.Suppose(db, without = [lea])?
+  c = check(located(v), "without: what another proof gives stays", c)
+  cepheus.Close(v)
+  v = cepheus.Suppose(db, [cepheus.Add(lea, Client.Name, "L")], without = [lea])?
+  c = check(cepheus.Get(Client, lea, v)?.Name == "L" and count(lea, Desk.Works, v) == 0, "without: the operations written after", c)
+  cepheus.Close(v)
+  bad = cepheus.Suppose(db, without = [20])
+  c = check(result.IsErr(bad) and bad.Error.Code == "invalid", "without: a property is no thing", c)
+  few = cepheus.Connect(url, [Client], token = kinds)?
+  got = cepheus.Suppose(few, without = [lea])
+  c = check(result.IsErr(got) and got.Error.Code == "denied", "without: a fact of a kind the token may not read, refused", c)
+  cepheus.Close(few)
+  reader = cepheus.Connect(url, [Client, Desk], token = reads)?
+  v = cepheus.Suppose(reader, without = [lea, bo])?
+  c = check(not located(v) and count(x, Desk.Owner, v) == 0, "without: a token that only reads asks for the view", c)
+  put = cepheus.Write([cepheus.Add(lea, Client.Name, "L")], v)
+  c = check(result.IsErr(put) and put.Error.Code == "denied", "without: and writes nothing in it", c)
+  cepheus.Close(reader)
+  cepheus.Close(db)
+  result.Ok(c)
+end
+
 defn mapping()
   (** owl.Mapping at a server: a loaded document's restrictions and domain reach the reasoner, in a view first (its
       reads all at the server), then in the database; then Undefine. *)
@@ -396,7 +442,7 @@ end
 
 passed = 0
 failed = 0
-for step in [declare, rdf, rdfserver, el, why, locale, formulas, history, load, modules, mapping]
+for step in [declare, rdf, rdfserver, el, why, locale, formulas, history, load, modules, without, mapping]
   r = step()
   if result.IsErr(r)
     failed += 1

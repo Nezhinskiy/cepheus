@@ -733,7 +733,8 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 ### Views a connection holds (protocol 16)
 
 A **view** is a database a connection reads apart from the database now: the database as it was after a past group
-(`At` in Cesia), or a fork of it now where writes stay (`Suppose`). `View` makes one and gives its id, from $2^{30}$
+(`At` in Cesia), or a fork of it now where writes stay (`Suppose`), if asked
+without what is written of some things and of the links to them. `View` makes one and gives its id, from $2^{30}$
 up, which a later request names in place of a database's handle: `Get`, `Find`, `Watch`, `Why`, the RDF requests,
 and `Write` for a fork (a past view is read only: `invalid`, "a past view is read-only").
 

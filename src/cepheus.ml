@@ -35,6 +35,7 @@ module Wal = Wal
 module Zone = Zone
 module Formula_clock = Formula_clock
 module History = History
+module Without = Without
 
 type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
 type typ = Value.typ = Tint | Tfloat | Tbool | Ttext | Tdate | Tmoney of int | Tlink
@@ -607,3 +608,6 @@ let history db things ~limit ~before = read_groups (fun () -> History.history (p
 
 let revert_ops v gs ~later ~partial = Result.map_error Engine.of_resolve (History.revert_ops v gs ~later ~partial)
 let restore_ops v ~past things = History.restore_ops v ~past things
+
+let without_ops v things =
+  match Without.ops v things with Ok ops -> Ok ops | Error (Failed e) -> Error (Engine.of_resolve e) | Error (Too_many _) -> assert false (* no cap given *)

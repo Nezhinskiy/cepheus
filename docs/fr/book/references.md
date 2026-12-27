@@ -677,6 +677,10 @@ français.
   — Les ranges (la classe des valeurs d'une propriété) : le filler d'une restriction existentielle à droite d'un axiome
   (la classe C de ∃r.C) pris avec les ranges de la propriété, complet sous la restriction d'OWL 2 EL sur les ranges et
   les chaînes.
+- **[Baader 2012]** F. Baader, M. Knechtel, R. Peñaloza. Context-dependent Views to Axioms and Consequences of Semantic
+  Web Ontologies. *Journal of Web Semantics* 12–13, 22–40, 2012. https://doi.org/10.1016/j.websem.2011.11.006
+  — ce que chaque lecteur peut conclure : ce qui a une justification dont il peut voir tous les axiomes ; ce que garde
+  une vue de `Suppose` faite `without` certaines choses.
 - **[Kazakov 2011]** Y. Kazakov, M. Krötzsch, F. Simančík. Concurrent Classification of EL Ontologies. *ISWC* 2011,
   LNCS 7031, 305–320. https://doi.org/10.1007/978-3-642-25073-6_20
   — La saturation (l'application des règles jusqu'à ce que rien de nouveau ne vienne) sur plusieurs workers (des fils

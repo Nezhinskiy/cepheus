@@ -14,8 +14,8 @@
    another database (the facts of cepheus/outside, property 15, in a Write), version 16 Why (kind 19: the proofs of
    facts, Proofs, each node of a property the token may not read Hidden, past a number of nodes Cut) and the formulas
    of a question (Bind and Test, tags 11 and 12 of put_item: a formula as its canonical text, Expr), the views a
-   connection holds (View, kind 20, and Unview, 21: a past group's view, read only, or a fork of the database where
-   writes stay; its id, from 2^30 up, is named in place of a database in Get, Find, Watch, Why and Write), the history
+   connection holds (View, kind 20, and Unview, 21: a past group's view, read only, or a fork of the database, without
+   some things if asked, where writes stay; its id, from 2^30 up, is named in place of a database in Get, Find, Watch, Why and Write), the history
    (Groups, kind 22, Revert, 23, Restore, 24), RDF documents in and out (RdfLoad, kind 25, its bytes in Pieces as a
    Put's, RdfDump, 26, and the loads' records, RdfLoads, 28) and the ⊥-module of a signature (Module, 27): a server
    speaks all sixteen, a program says in
@@ -192,10 +192,11 @@ type request =
       (** version 16: the proofs of facts (thing, property, value) in the database, at most [limit] nodes in all (1 to
           100,000), the ones past it Cut; [view] is 0 (a view's id is named in place of the database, as for any
           read) *)
-  | View of { db : int; at : int option; ops : Resolve.op list; rules : (string * string) list }
+  | View of { db : int; at : int option; ops : Resolve.op list; rules : (string * string) list; without : int list }
       (** version 16: a view held for the connection: [at], the database as it was after that group, read only; none,
-          a fork of the database now (Suppose), these rules (name, text) defined in it then these operations written:
-          its writes stay in it. Its id (Viewed) is named in place of the database *)
+          a fork of the database now (Suppose), the asserted facts of these things ([without]) and the links to them
+          taken away, then these rules (name, text) defined in it, then these operations written: its writes stay in
+          it. Its id (Viewed) is named in place of the database *)
   | Unview of int  (** a view's id: closed, its watches ended *)
   | Groups of { db : int; filter : History.filter; changes : changes }
       (** the groups that pass the filter, the newest first, with their changes as asked *)
@@ -691,7 +692,13 @@ let put_request b = function
     List.iter (fun (e, p, v) -> Codec.put_varint b e; Codec.put_varint b p; Value.encode b v) w.facts
   | View v ->
     Codec.put_varint b v.db;
-    put_opt b v.at;
+    (* the option's byte, 2 more when things are left out: their list follows, so that a request cut anywhere is refused *)
+    Buffer.add_char b (Char.chr ((if v.at = None then 0 else 1) + if v.without = [] then 0 else 2));
+    Option.iter (Codec.put_int b) v.at;
+    if v.without <> [] then begin
+      Codec.put_varint b (List.length v.without);
+      List.iter (Codec.put_varint b) v.without
+    end;
     Codec.put_varint b (List.length v.rules);
     List.iter (fun (n, t) -> Codec.put_string b n; Codec.put_string b t) v.rules;
     Codec.put_varint b (List.length v.ops);
@@ -812,10 +819,13 @@ let get_request kind (r : Codec.reader) =
       Why { db; view; facts; limit }
     else if kind = k_view then
       let db = Codec.get_varint r in
-      let at = get_opt r in
+      let flags = Codec.get_byte r in
+      if flags > 3 then raise (Malformed "a view's flags are 0 to 3");
+      let at = if flags land 1 = 0 then None else Some (Codec.get_int r) in
+      let without = if flags land 2 = 0 then [] else List.init (count r) (fun _ -> Codec.get_varint r) in
       let rules = List.init (count r) (fun _ -> let n = Codec.get_string r in n, Codec.get_string r) in
       let ops = List.init (count r) (fun _ -> get_op r) in
-      View { db; at; ops; rules }
+      View { db; at; ops; rules; without }
     else if kind = k_unview then Unview (Codec.get_varint r)
     else if kind = k_groups then
       let db = Codec.get_varint r in

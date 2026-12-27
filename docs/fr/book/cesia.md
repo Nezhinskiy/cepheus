@@ -1894,7 +1894,7 @@ le faire, et en défait un :
 | `cepheus.Groups(filter, db)` | les groupes qui passent un filtre (auteur, raison, temps, choses, numéros), les plus récents d'abord |
 | `cepheus.History(things, db)` | les groupes qui ont changé ces choses, chacun avec ses changements de celles-ci |
 | `cepheus.At(group, db)` | la base telle qu'elle était après un groupe : un handle pour lire, en lecture seule |
-| `cepheus.Suppose(db, ops, rules)` | la base maintenant avec ces opérations écrites (et ces règles définies) : un handle pour lire |
+| `cepheus.Suppose(db, ops, rules, without)` | la base maintenant avec ces opérations écrites (et ces règles définies, et des choses laissées de côté) : un handle pour lire |
 | `cepheus.Revert(groups, db)` | une écriture qui défait ce que des groupes ont affirmé |
 | `cepheus.Restore(things, group, db)` | une écriture qui donne à ces choses les faits qu'elles avaient après un groupe |
 
@@ -1948,6 +1948,9 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
 - **Suppose** est un fork de la base maintenant, où tout ce qui est écrit reste et où les règles s'appliquent : `Find`,
   `Get` et `Why` le lisent comme ils lisent la base, qui ne change pas. Avec `rules`, elles sont définies d'abord :
   « que donnerait cette règle ? ».
+- **Sans certaines choses.** Avec `without` (« sans »), une liste de choses, rien n'est dit d'elles dans la vue : chaque
+  fait écrit de l'une d'elles et chaque lien vers l'une sont enlevés d'abord, puis les règles sont définies et les
+  opérations écrites ([l'exemple](#une-vue-sans-certaines-choses)).
 - **Sur un serveur**, une vue de `At` ou de `Suppose` est tenue par la connexion : fermez-la avec `Close` une fois
   finie. Elle est fermée après 600 s sans usage, et une connexion en tient 16 au plus (un `Err` de Code `"too_large"`
   au-delà). Une vue `Suppose` tient 1 000 000 de changements au plus, et toutes les vues d'un serveur 4 000 000
@@ -1962,6 +1965,40 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   Il ne défait que des groupes dont il peut lire chaque changement, et ne restaure que des choses dont il peut lire
   chaque fait, maintenant et alors : sinon un `Err` de Code `"denied"` qui nomme le groupe ou la chose, avant tout
   calcul, pour qu'aucune valeur d'un autre kind ne lui parvienne.
+
+### Une vue sans certaines choses
+
+Que peut voir un lecteur d'une base dont certaines choses ne sont pas pour lui ? Cacher les lignes qui les nomment ne
+suffit pas : un total, une absence ou une déduction parleraient encore d'elles. `Suppose(db, without = things)` donne la
+base comme si rien n'avait été écrit de ces choses, et chaque question qu'on lui pose répond d'après le reste. Ici sans
+Ada, une cliente :
+
+```cesia norun
+invoices(d) = value.Len(result.Unwrap(cepheus.Find(1, (i) -> {Where: [[i, Invoice.Client, ada]], Give: {Invoice: i}}, d)))
+v = result.Unwrap(cepheus.Suppose(db, without = [ada]))
+io.Print(cepheus.Get(Client, ada, v), invoices(v), cepheus.Get(Books, ada, v))
+io.Print(result.Unwrap(cepheus.Get(Client, ada, db)).City, invoices(db), cepheus.Get(Books, ada, db))
+cepheus.Close(v)
+```
+
+```text
+Ok(missing) 0 Ok(missing)
+Lyon 3 Ok({Due: missing, Clear: true})
+```
+
+- **Ce qui part** : les faits écrits de ces choses, et les liens vers elles (le nom et la ville d'Ada ; le `Client` de
+  ses factures, qui restent, sans client). Les règles répondent alors pour ce qui reste : un fait qui ne suivait que de
+  ceux-là est parti, un fait qu'une autre preuve donne reste, et `Why` donne cette preuve ; un `Not` et un agrégat
+  comptent ce qui reste. C'est ce que chaque lecteur peut conclure des faits qu'il peut voir [Baader 2012] : une
+  conclusion reste quand une de ses justifications (un ensemble de faits qui suffit à la prouver) est entière.
+- **Ce qui ne part pas** : un fait qu'une règle donne d'une chose qu'elle nomme elle-même (son numéro écrit dans
+  `Then`), et un texte qui cite une chose par son nom.
+- Un lien compte par son numéro, y compris un lien vers une chose d'une autre base (`outside = true`) : celui dont le
+  numéro est celui d'une chose laissée de côté part aussi.
+- **Ensuite** `rules` et `ops` : ce qui est écrit de ces choses dans la vue y est.
+- Il ne faut que le droit de lire. Un token avec des [droits par kind](server.md#les-droits-g16) qui ne peut pas lire un
+  des faits à enlever reçoit un `Err` de Code `"denied"`. Le numéro d'une propriété ou d'une règle est `"invalid"`.
+- Les faits enlevés comptent dans les 1 000 000 de changements de la vue (`"too_large"` au-delà).
 
 ## Les documents RDF : Load, Loads et Dump
 
@@ -2170,6 +2207,10 @@ attendu.
 
 - **[Ngo 2013]** H. Q. Ngo, C. Ré, A. Rudra. Skew Strikes Back: New Developments in the Theory of Join Algorithms.
   *SIGMOD Record* 42(4), 2013. https://doi.org/10.1145/2590989.2590991 — Generic Join, que fait tourner `Find`.
+- **[Baader 2012]** F. Baader, M. Knechtel, R. Peñaloza. Context-dependent Views to Axioms and Consequences of Semantic
+  Web Ontologies. *Journal of Web Semantics* 12–13, 22–40, 2012. https://doi.org/10.1016/j.websem.2011.11.006
+  — ce que chaque lecteur peut conclure : ce qui a une justification dont il peut voir tous les axiomes ; ce que garde
+  une vue de `Suppose` faite `without` certaines choses.
 - **[Herlihy 1990]** M. P. Herlihy, J. M. Wing. Linearizability: A Correctness Condition for Concurrent Objects.
   *ACM TOPLAS* 12(3), 463–492, 1990. https://doi.org/10.1145/78969.78972 — ce que garantit une lecture locale.
 - **[Terry 1994]** D. B. Terry et al. Session Guarantees for Weakly Consistent Replicated Data. *PDIS* 1994.

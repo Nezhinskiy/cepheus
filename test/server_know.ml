@@ -72,10 +72,11 @@ let () =
   let set_clock ms = write_file (clock_file ^ ".new") (string_of_int ms); Unix.rename (clock_file ^ ".new") clock_file in
   set_clock (utc 2027 3 27 22 0);
   Unix.putenv "CEPHEUS_CLOCK_FILE" clock_file;
-  let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () and ttext, thash = Tokens.generate () in
+  let wtext, whash = Tokens.generate () and ktext, khash = Tokens.generate () and ttext, thash = Tokens.generate () and treader, rhash = Tokens.generate () in
   Tokens.save (Filename.concat s "tokens.toml")
     (Tokens.with_tokens Tokens.empty
        [ { Tokens.name = "w"; hash = whash; databases = [ "know", Tokens.Write; "rdf", Tokens.Write; "rdf2", Tokens.Write; "rdfbig", Tokens.Write ]; admin = false };
+         { Tokens.name = "r"; hash = rhash; databases = [ "know", Tokens.Read ]; admin = false };
          { Tokens.name = "k"; hash = khash; databases = [ "know", Tokens.Kinds { read = [ "dl"; "t" ]; add = []; graphs = [] } ]; admin = false };
          { Tokens.name = "t"; hash = thash; databases = [ "know", Tokens.Kinds { read = [ "t" ]; add = [ "t" ]; graphs = [] } ]; admin = false } ]);
   let _pid = Serve.start bin cfg in
@@ -245,6 +246,28 @@ let () =
   C.check (List.mem (inches, Value.Int 15) (facts_in sup e2)) "suppose: a write in the fork derives there";
   C.check (not (List.exists (fun (p, _) -> p = inches) (facts_in at e2)) && List.mem (label, Value.Text "Écran pouces") (facts_in at e1))
     "suppose: the database untouched";
+  Printf.printf "- views: without some things, their facts and what they alone gave gone, a right to read enough\n%!";
+  let without c d l = ok "without" (Client.view c d ~without:l ()) in
+  let no1 = without w at [ e1 ] in
+  C.check (facts_in no1 e1 = [] && facts_in at e1 <> []) "without e1: nothing is said of it, the database untouched";
+  C.check (facts_in no1 e2 = facts_in at e2) "without e1: another thing's facts are all there";
+  let both = ok "without and ops" (Client.view w at ~without:[ e1 ] ~ops:[ Resolve.Add (e1, label, Text "Écran 19 pouces") ] ()) in
+  C.check (List.mem (inches, Value.Int 19) (facts_in both e1) && not (List.mem (label, Value.Text "Écran pouces") (facts_in both e1)))
+    "without, then operations: they are written after";
+  C.check (match Client.view w at ~without:[ label ] () with Error { code = "invalid"; _ } -> true | _ -> false) "without a property: invalid";
+  C.check (match Client.view w at ~at:labelled ~without:[ e1 ] () with Error { code = "invalid"; _ } -> true | _ -> false) "a past view without things: invalid";
+  C.check (match Client.view k kat ~without:[ laptop ] () with Error { code = "denied"; _ } -> true | _ -> false)
+    "a token of kinds, a fact of another kind to take away: denied";
+  let rd = connect treader in
+  let rat = ok "open rd" (Client.open_db ~local:false rd "know") in
+  let r1 = without rd rat [ e1 ] in
+  C.check ((match Client.get rd r1 e1 with Ok (_, f) -> f = [] | Error _ -> false)) "a token that only reads: its view without e1";
+  C.check (match Client.view rd rat ~without:[ e1 ] ~ops:[ Resolve.Add (e1, label, Text "x") ] () with Error { code = "denied"; _ } -> true | _ -> false)
+    "a token that only reads, with operations: denied";
+  C.check (match Client.write rd r1 [ Resolve.Add (e1, label, Text "x") ] with Error { code = "denied"; _ } -> true | _ -> false)
+    "a token that only reads writes nothing in its view";
+  Client.close rd;
+  List.iter (fun v -> ignore (ok "unview" (Client.unview w v))) [ no1; both ];
   Printf.printf "- views: 17th view refused, idle view closed after 600 s (test clock)\n%!";
   let more = List.init 14 (fun i -> ok (Printf.sprintf "view %d" (i + 3)) (Client.view w at ~at:labelled ())) in
   C.check (match Client.view w at ~at:labelled () with Error { code = "too_large"; _ } -> true | _ -> false) "the 17th view: too_large";

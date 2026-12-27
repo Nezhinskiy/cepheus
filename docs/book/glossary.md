@@ -694,7 +694,7 @@ the usual one, both are given.
 - **subsumption** — A ⊑ B: every A is a B, in every model of the ontology; `[A dl/SubClassOf B]`.
   [reasoner](reasoner.md#the-vocabulary)
 - **Suppose** — a fork of the database now, held by the connection at a server, with rules defined and writes made in
-  it: what the database would derive if. [Cesia](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)
+  it, or made without what is said of some things: what the database would derive if. [Cesia](cesia.md#the-history-groups-history-at-suppose-revert-and-restore)
 - **syncer** — the thread that writes and forces the frames, beside the writer.
 - **system property** — `cepheus/name`, `cepheus/type`, `cepheus/many`, `cepheus/unique` (1 to 4).
 - **taxonomy** — the direct subsumptions between an ontology's classes, over their equivalence classes (the Hasse

@@ -641,6 +641,14 @@ val restore_ops : view -> past:view -> int list -> op list
     {!at}): those it has now and had not retracted, those it had and has not added. The schema's facts and the
     clock's aside. *)
 
+val without_ops : view -> int list -> (op list, error) result
+(** [without_ops v things]: the retraction of every asserted fact of [v] whose thing or whose link is one of these
+    things. Written in a {!fork} of [v], they make a view in which nothing is said of them, and what follows from them
+    alone is gone by the rules: a derived fact stays if and only if a proof of it is left. A thing with no fact
+    retracts nothing; a number of the schema (a property, a rule) is {!Invalid}. A rule that names one of the things
+    as a constant still gives what it gives. A link whose property may name another database's things
+    ([cepheus/outside]) counts as any. Raises {!Unreadable} as {!get}. *)
+
 (** {1 Operations} *)
 
 val snapshot : db -> (unit, error) result
@@ -722,3 +730,6 @@ module Formula_clock = Formula_clock
 
 (** The history's walks ({!at}, {!groups}, {!revert_ops}); [History.cap], the changes one call undoes or reads. *)
 module History = History
+
+(** The operations of a view without some things ({!without_ops}), with a cap on them, and that view. *)
+module Without = Without

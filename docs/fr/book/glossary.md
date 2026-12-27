@@ -835,7 +835,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **subsumption** (la subsomption) — A ⊑ B : tout A est un B, dans chaque modèle de l'ontologie ;
   `[A dl/SubClassOf B]`. [reasoner](reasoner.md#le-vocabulaire)
 - **Suppose** — un fork de la base maintenant, tenu par la connexion sur un serveur, où des règles sont définies et des
-  écritures faites : ce que la base dériverait si. [Cesia](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)
+  écritures faites, ou fait sans ce qui est dit de certaines choses : ce que la base dériverait si. [Cesia](cesia.md#lhistorique--groups-history-at-suppose-revert-et-restore)
 - **syncer** — le thread qui écrit et force les frames, à côté du writer.
 - **system property** (une propriété système) — `cepheus/name`, `cepheus/type`, `cepheus/many`, `cepheus/unique` (de
   1 à 4).

@@ -1764,7 +1764,7 @@ undoes one:
 | `cepheus.Groups(filter, db)` | the groups that pass a filter (author, reason, time, things, numbers), the newest first |
 | `cepheus.History(things, db)` | the groups that changed these things, each with its changes of them |
 | `cepheus.At(group, db)` | the database as it was after a group: a handle to read, read only |
-| `cepheus.Suppose(db, ops, rules)` | the database now with these operations written (and rules defined): a handle to read |
+| `cepheus.Suppose(db, ops, rules, without)` | the database now with these operations written (and rules defined, and some things left out): a handle to read |
 | `cepheus.Revert(groups, db)` | a write that undoes what groups asserted |
 | `cepheus.Restore(things, group, db)` | a write that gives these things the facts they had after a group |
 
@@ -1817,6 +1817,9 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
 - **Suppose** is a fork of the database now, where everything written stays and the rules apply: `Find`, `Get` and
   `Why` read it as they read the database, which does not change. With `rules`, they are defined first: "what would
   this rule give?".
+- **Without some things.** With `without`, a list of things, nothing is said of them in the view: each fact written of
+  one of them and each link to one is taken away first, then the rules are defined and the operations written
+  ([the example](#a-view-without-some-things)).
 - **At a server**, a view of `At` or `Suppose` is held by the connection: `Close` it when done. It is closed after
   600 s unused, and a connection holds 16 at most (an `Err` of Code `"too_large"` past them). A `Suppose` view holds
   1,000,000 changes at most, and all the views of a server 4,000,000 (`"too_large"` until one closes).
@@ -1829,6 +1832,40 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   sees the changes of the kinds it reads, and no group that has none. It reverts only groups whose every change it
   may read, and restores only things whose every fact, now and then, it may read: else an `Err` of Code `"denied"`
   naming the group or the thing, before anything is computed, so that no value of another kind reaches it.
+
+### A view without some things
+
+What may a reader see of a database when some of its things are not theirs to see? To hide the rows that name them is
+not enough: a total, an absence or a deduction would still tell of them. `Suppose(db, without = things)` gives the
+database as if nothing had been written about these things, and every question asked of it answers from the rest. Here
+without Ada, a client:
+
+```cesia norun
+invoices(d) = value.Len(result.Unwrap(cepheus.Find(1, (i) -> {Where: [[i, Invoice.Client, ada]], Give: {Invoice: i}}, d)))
+v = result.Unwrap(cepheus.Suppose(db, without = [ada]))
+io.Print(cepheus.Get(Client, ada, v), invoices(v), cepheus.Get(Books, ada, v))
+io.Print(result.Unwrap(cepheus.Get(Client, ada, db)).City, invoices(db), cepheus.Get(Books, ada, db))
+cepheus.Close(v)
+```
+
+```text
+Ok(missing) 0 Ok(missing)
+Lyon 3 Ok({Due: missing, Clear: true})
+```
+
+- **What goes**: the facts written of these things, and the links to them (Ada's name and city; the `Client` of her
+  invoices, which stay, without a client). The rules then answer for what is left: a fact that followed from those
+  alone is gone, one that another proof gives stays, and `Why` gives that proof; a `Not` and an aggregate count what is
+  left. It is what each reader may conclude from the facts they may see [Baader 2012]: a conclusion stays when one of
+  its justifications is whole.
+- **What does not go**: a fact that a rule gives of a thing it names itself (its number written in `Then`), and text
+  that mentions a thing by its name.
+- A link counts by its number, also a link to a thing of another database (`outside = true`): one whose number is that
+  of a thing left out goes too.
+- **Then** `rules` and `ops`: what is written of these things in the view is there.
+- It needs the right to read alone. A token with [rights per kind](server.md#rights-g16) that may not read one of the
+  facts to take away gets an `Err` of Code `"denied"`. The number of a property or of a rule is `"invalid"`.
+- The facts taken away count among the view's 1,000,000 changes (`"too_large"` past them).
 
 ## RDF documents: Load, Loads and Dump
 
@@ -2028,6 +2065,10 @@ not `{Where, Give}`) is a bug: it stops the fiber, as `bug.Panic`, and names wha
 
 - **[Ngo 2013]** H. Q. Ngo, C. Ré, A. Rudra. Skew Strikes Back: New Developments in the Theory of Join Algorithms.
   *SIGMOD Record* 42(4), 2013. https://doi.org/10.1145/2590989.2590991 — Generic Join, which `Find` runs.
+- **[Baader 2012]** F. Baader, M. Knechtel, R. Peñaloza. Context-dependent Views to Axioms and Consequences of Semantic
+  Web Ontologies. *Journal of Web Semantics* 12–13, 22–40, 2012. https://doi.org/10.1016/j.websem.2011.11.006
+  — each reader's entailments: those with a justification whose axioms they may all see; what a `Suppose` view
+  `without` some things keeps.
 - **[Herlihy 1990]** M. P. Herlihy, J. M. Wing. Linearizability: A Correctness Condition for Concurrent Objects.
   *ACM TOPLAS* 12(3), 463–492, 1990. https://doi.org/10.1145/78969.78972 — what a local read guarantees.
 - **[Terry 1994]** D. B. Terry et al. Session Guarantees for Weakly Consistent Replicated Data. *PDIS* 1994.
