@@ -528,7 +528,20 @@ let () =
     let seg = match List.rev (List.sort compare (List.filter (fun f -> size f > 52) segs)) with f :: _ -> f | [] -> failwith "no round in the log" in
     let path = Filename.concat rd seg and size = size seg in
     let fd = Unix.openfile path [ Unix.O_RDWR ] 0 in
-    let b = Bytes.create 1 and off = 52 + ((size - 52) * 3 / 5) in
+    (* a byte of a round's header or body, never of the 16 of its trailer: these hold no data, a round whose trailer alone
+       changed still checks, and no server has a damage to tell *)
+    let off =
+      let off = 52 + ((size - 52) * 3 / 5) and rh = 36 and rt = 16 and h = Bytes.create 4 in
+      let rec round p =
+        ignore (Unix.lseek fd (p + 4) Unix.SEEK_SET);
+        if Unix.read fd h 0 4 < 4 then off
+        else
+          let blen = Int32.to_int (Bytes.get_int32_le h 0) in
+          if off >= p + rh + blen + rt then round (p + rh + blen + rt) else if off >= p + rh + blen then p + rh else off
+      in
+      round 52
+    in
+    let b = Bytes.create 1 in
     ignore (Unix.lseek fd off Unix.SEEK_SET);
     ignore (Unix.read fd b 0 1);
     Bytes.set b 0 (Char.chr (Char.code (Bytes.get b 0) lxor 0x5a));
