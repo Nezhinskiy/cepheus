@@ -156,7 +156,8 @@ name = "stock"
   invoice/client x2] [x1 invoice/client x2] sort column 1 desc limit 20`. De 0 à 3 600 000 (une heure) ; 0 : aucune ligne. Ce que tient la ligne, et comment
   la lire : [les questions et les écritures lentes](production.md#les-questions-et-les-écritures-lentes).
 - `erase_within` : un effacement ([plus bas](#effacement-et-rétention)) est compacté après le premier merge qui le
-  suit, et au plus tard au premier tick (chaque seconde) une fois qu'il a attendu ce nombre de secondes : 0 compacte à
+  suit (un merge que des changements ont amené, pas les octets de quelques longs textes :
+  [limites](limits.md#les-merges-et-les-runs)), et au plus tard au premier tick (chaque seconde) une fois qu'il a attendu ce nombre de secondes : 0 compacte à
   la seconde suivante, au prix d'un merge complet de la base à chaque fois.
 - `idle_close` : une base sur le disque qu'aucune connexion ne tient et que personne n'a utilisée depuis ce nombre de
   secondes est fermée, puis rouverte à la connexion suivante ([plus bas](#des-bases-fermées-quand-personne-ne-sen-sert)) ;
@@ -699,7 +700,7 @@ Sur un follow stream, le serveur pousse (id de requête 0) :
 ### L'ordre, le pipelining et la back-pressure
 
 - **Pipelining** : un client peut envoyer des requêtes sans attendre les réponses, jusqu'à la limite qu'annonce
-  Welcome (1 024 écritures en cours, c'est-à-dire envoyées et pas encore répondues, par connexion). Les lectures d'un
+  Welcome (1 024 écritures en cours, c'est-à-dire envoyées et pas encore répondues, par connexion ; ou 16 MiB de ces écritures). Les lectures d'un
   même lot reçoivent leurs réponses en un seul appel système.
 - **Les réponses peuvent arriver dans le désordre**, reliées à leur requête par l'id : un long Find ne retient pas les
   courts Gets envoyés après lui (les écritures reçoivent leur réponse quand elles sont durables, les lectures tout de

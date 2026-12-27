@@ -322,7 +322,8 @@ groupes, pas en beaucoup de petits ; un groupe dont les faits arrivent dans l'or
 chose ensemble, comme un chargeur écrit des lignes) n'a pas besoin d'être trié par chose. Un groupe dont le codage
 dépasse 256 MiB est refusé (`Invalid`) avant tout merge : découpez un chargement plus grand en groupes en dessous de
 cette taille (9,4 M d'ajouts se codent en environ 94 MB). Plusieurs grands groupes envoyés en même temps par plusieurs
-threads sont écrits dans des frames à eux, chacune dans la limite ([limites](limits.md#les-écritures)). Son reçu liste
+threads sont écrits dans des frames à eux, chacune dans la limite ([limites](limits.md#les-écritures)). Un grand groupe envoyé pendant un merge prend le chemin
+ordinaire au lieu de l'attendre, et les écritures derrière lui ne l'attendent pas non plus. Son reçu liste
 chaque nouvelle chose ; lisez `receipt.things` une fois dans une table plutôt que d'appeler `thing` pour chacune (un
 parcours de la liste à chaque fois). Un chargement laisse quelques runs (à 10 M de faits en deux groupes : le run des
 clients et le run des follows) ; les questions qui font des joins entre eux les lisent tous les deux (plus

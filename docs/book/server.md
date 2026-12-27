@@ -134,7 +134,8 @@ name = "stock"
   values left out: `cepheus: slow question: database shop, token shop-web, 1722.7 ms, 37074621 candidates, 20 rows,
   ok: find give x0 x1 where [x0 invoice/status ?] [x0 invoice/client x2] [x1 invoice/client x2] sort column 1 desc
   limit 20`. 0 to 3,600,000 (an hour); 0: no line. What the line holds, and how to read it: [slow questions and writes](production.md#slow-questions-and-writes).
-- `erase_within`: an erasure ([below](#erasure-and-retention)) is compacted after the first merge that follows it,
+- `erase_within`: an erasure ([below](#erasure-and-retention)) is compacted after the first merge that follows it
+  (one that changes brought, not one the bytes of a few long texts did: [limits](limits.md#merges-and-runs)),
   and at the latest at the first tick (every second) once it has waited this many seconds: 0 compacts at the next
   second, at the price of a full merge of the database each time.
 - `idle_close`: a database on the disk that no connection holds and that nobody used for this many seconds is closed,
@@ -642,7 +643,7 @@ On a follow stream the server pushes (request id 0):
 ### Order, pipelining and back-pressure
 
 - **Pipelining**: a client may send requests without waiting for replies, up to the limit Welcome states (1,024
-  writes in flight a connection). The reads of one batch are answered in one system call.
+  writes in flight a connection, or 16 MiB of them). The reads of one batch are answered in one system call.
 - **Replies may come out of order**, matched by id: a long Find does not hold the short Gets sent after it (writes are
   answered when durable, reads at once). PostgreSQL and Redis answer in order on a connection.
 - **What stays ordered**: a connection's writes to one database reach its writer in the order sent ("monotonic writes",

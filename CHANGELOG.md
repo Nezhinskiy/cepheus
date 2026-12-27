@@ -59,6 +59,12 @@ For Celestial's knowledge tool:
   and the connection goes on: the clients sent it again without end, at full speed, and no answer came. The server
   answers it too, to a client of 0.1.0. A request whose connection breaks at each try ends `unreachable` after 30 s, tried
   after growing pauses.
+- A group of 20,000 operations or more no longer waits for the merge that runs beside it, nor makes every other write
+  wait: it is written into the delta as any other, in the order it came.
+- The server's memory stays bounded while long texts are edited: a merge starts once the texts written since the last
+  one hold 64 MiB (a sixteenth of the memory limit when less), the writes wait for a merge that falls four times as far
+  behind, the memory it frees goes back to the system, the recent changes a watch resumes from hold a long text by its
+  hash, and a connection's requests in flight hold 16 MiB at most. An erasure is compacted as often as before.
 - `Migrate(..., from = ...)` is refused at a server below protocol 16, which would lose the converted values; every
   other change of the schema runs again at a server of 0.1.0 (its schema was read with a property it does not know).
 - `LOG` is exact on the powers of its base (`LOG(1000)` and `LOG(125, 5)` are 3), no formula gives `-0`, and `DAYS360` counts

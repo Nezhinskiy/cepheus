@@ -281,7 +281,8 @@ facts sorted in arrays on several domains, with no per-fact index update: write 
 many small ones; a group whose facts come in thing order (each thing's facts together, as a loader writes rows) needs
 no sorting by thing. A group whose encoding passes 256 MiB is refused (`Invalid`) before any merge: split a larger load
 into groups below it (9.4 M additions encode to about 94 MB). Several large groups sent at once by several threads are written in frames of their own, each
-within the limit ([limits](limits.md#writes)). Its
+within the limit ([limits](limits.md#writes)). A large group sent while a merge runs takes the ordinary path instead of
+waiting for it, and so do the writes behind it. Its
 receipt lists every new thing; read `receipt.things` once into a table rather than calling `thing` for each (a walk of
 the list each time). A load leaves a few runs (at 10 M facts in two groups: the clients' run and the follows' run);
 questions that join across them read both (slower than on one run): after a load,
