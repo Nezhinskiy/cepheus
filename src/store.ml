@@ -1348,12 +1348,24 @@ let hash (s : string) =
   h lxor (h lsr 29)
 
 let[@inline] soff b i = mono b b.o_smh b.o_smb i
+let[@inline] csoff b i = cmono b b.o_smh b.o_smb i
 
 let text_r b i =
   let lo = b.o_sblob + soff b i in
   let n = (b.o_sblob + soff b (i + 1)) - lo in
   if (lo land Pages.mask) + n <= Pages.size then Bytes.sub_string (frame b lo) (lo land Pages.mask) n
-  else String.init n (fun k -> Char.unsafe_chr (byte b (lo + k)))
+  else begin
+    (* over several pages: copied page by page, each brought in once (framec), so that a page that is missing does not
+       start the text again *)
+    let s = Bytes.create n and k = ref 0 in
+    while !k < n do
+      let at = (lo + !k) land Pages.mask in
+      let m = min (n - !k) (Pages.size - at) in
+      Bytes.blit (framec b (lo + !k)) at s !k m;
+      k := !k + m
+    done;
+    Bytes.unsafe_to_string s
+  end
 
 let rec base_text b i = match text_r b i with r -> ended r | exception Miss k -> fault b k; base_text b i
 
@@ -1387,8 +1399,38 @@ let find_text_r b s h =
   done;
   !r
 
-let rec base_find_text b s h =
-  if b.ns = 0 then -1 else match find_text_r b s h with r -> ended r | exception Miss k -> fault b k; base_find_text b s h
+let rec find_short b s h = match find_text_r b s h with r -> ended r | exception Miss k -> fault b k; find_short b s h
+
+(* The same for a text longer than a page, by the readers that bring a page in themselves: each of the text's pages is
+   looked at once a comparison, whatever the cache holds. A lookup run again after each miss would compare the text
+   again from its start for each of its pages, and never end where the cache is smaller than the text. *)
+let eq_long b s i =
+  let lo = b.o_sblob + csoff b i in
+  let n = String.length s in
+  n = b.o_sblob + csoff b (i + 1) - lo
+  &&
+  let t = Bytes.unsafe_of_string s in
+  let k = ref 0 and same = ref true in
+  while !same && !k < n do
+    let f = framec b (lo + !k) and at = (lo + !k) land Pages.mask in
+    let m = min (n - !k) (Pages.size - at) in
+    let j = ref 0 in
+    while !j + 8 <= m && Int64.equal (get64u t (!k + !j)) (get64u f (at + !j)) do j := !j + 8 done;
+    while !j < m && Bytes.unsafe_get t (!k + !j) = Bytes.unsafe_get f (at + !j) do incr j done;
+    if !j < m then same := false else k := !k + m
+  done;
+  !same
+
+let find_long b s h =
+  let m = (1 lsl b.hbits) - 1 in
+  let i = ref (h land m) and r = ref (-2) in
+  while !r = -2 do
+    let x = cu32 b (b.o_shash + (4 * !i)) in
+    if x = 0 then r := -1 else if eq_long b s (x - 1) then r := x - 1 else i := (!i + 1) land m
+  done;
+  ended !r
+
+let base_find_text b s h = if b.ns = 0 then -1 else if String.length s > Pages.size then find_long b s h else find_short b s h
 
 (* ---- Dictionary, delta, views ---- *)
 

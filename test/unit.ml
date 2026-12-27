@@ -1133,6 +1133,60 @@ let () =
     !at_open !at_read !failed_questions;
   Pages.capacity := cap
 
+(* a long text looked up among a run's (each write of a text looks for its number there): each of its pages read about
+   once, whatever the cache holds; the counting disk stops a lookup that would go on for ever *)
+let () =
+  section "a text of many pages looked up in a run, by a cache smaller than it";
+  let cap = !Pages.capacity in
+  Pages.set_capacity (16 * Pages.size);
+  let ps = Pages.size in
+  let sim = Sim_disk.create (Rng.make 77) in
+  let reads = ref 0 and most = ref max_int in
+  let d = Sim_disk.disk sim in
+  let disk = { d with pread = (fun fd o b at n -> incr reads; if !reads > !most then raise (Disk.Io "too many reads"); d.pread fd o b at n) } in
+  disk.mkdir "/s";
+  let f = fresh () in
+  let r = Rng.make 78 in
+  let random n = String.init n (fun _ -> Char.chr (32 + Rng.int r 90)) in
+  let sizes = [ 0; 1; 7; ps - 1; ps; ps + 1; ps + 7; 2 * ps; (3 * ps) + 5; 40 * ps; (100 * ps) + 3; 100 * ps ] in
+  let texts = List.map random sizes in
+  let p = Option.get (property (view f) "name") in
+  List.iter (fun t -> ignore (Result.get_ok (write f [ Add (-1, p, Text t) ]))) texts;
+  let id = "0123456789abcdef" in
+  let w = Snapshot.merge disk "/s" id (view f) ~take:0 ~level:1 { Journal.segment = 1; offset = 40; next = (view f).group + 1 } in
+  Snapshot.install disk "/s" w;
+  (match Snapshot.load disk "/s" id with
+   | Some (v, _), [] ->
+     let b = v.runs.(0).a in
+     (* [s] looked for from the hash [h]: the text's number, in few reads *)
+     let find what s h =
+       reads := 0;
+       most := (3 * (String.length s / ps)) + 40;
+       let x = try Store.base_find_text b s h with Pages.Unreadable m -> C.fail "%s: %s (%d reads, a text of %d pages)" what m !reads (String.length s / ps); -2 in
+       most := max_int;
+       x
+     in
+     List.iter
+       (fun t ->
+         let n = String.length t in
+         let i = find "the text itself" t (Store.hash t) in
+         if i <> -2 then C.check (i >= 0 && Store.base_text b i = t) "a text of %d bytes found, and read back" n;
+         (* one byte changed: at the ends, on each side of each edge of a page of the file, which is where the text's
+            pages end whatever its first byte's place *)
+         let at = List.sort_uniq compare (List.filter (fun k -> k >= 0 && k < n) ([ 0; 1; n / 2; n - 9; n - 2; n - 1 ] @ (if n > 0 && n < 5 * ps then List.concat (List.init 5 (fun e -> let lo = Store.safe (fun b i -> b.Store.o_sblob + Store.soff b i) b (max i 0) in let k = (e * ps) - (lo mod ps) in [ k - 1; k; k + 1 ])) else []))) in
+         List.iter
+           (fun k ->
+             let s = Bytes.of_string t in
+             Bytes.set s k (Char.chr (Char.code (Bytes.get s k) lxor 1));
+             let x = find "another text" (Bytes.to_string s) (Store.hash t) in
+             if x <> -2 then C.check (x = -1) "a text of %d bytes, byte %d changed, is another" n k)
+           at;
+         if n > 0 then
+           C.check (find "a shorter one" (String.sub t 0 (n - 1)) (Store.hash t) <> i && find "a longer one" (t ^ "x") (Store.hash t) = -1) "a text of %d bytes, one byte less or more" n)
+       texts
+   | _ -> C.fail "the snapshot did not load");
+  Pages.capacity := cap
+
 (* ---- a merge holds the cache and a few pages ---- *)
 
 let () =
