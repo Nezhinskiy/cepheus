@@ -422,11 +422,9 @@ let without_random seeds =
           let names (e, _, x) = List.mem e out || match x with Value.Link t -> List.mem t out | _ -> false in
           let left = List.filter_map (fun (e, p, x, st) -> if st = 1 && not (names (e, p, x)) then Some (e, p, x) else None) before in
           let model = C.least rules (C.F.of_list left) in
-          let ops = ok "without" (without_ops v out) in
+          let ops = match Without.plan v out with Ok p -> Without.ops p | Error _ -> C.fail "plan"; [] in
           C.check (List.length ops = List.length (List.filter (fun (e, p, x, st) -> st = 1 && names (e, p, x)) before)) "%s: each fact taken away once" what;
-          let f = fork v in
-          if ops <> [] then ignore (ok "written" (write f ops));
-          let got = C.user_facts (view f) in
+          let got = C.user_facts (ok "without" (without v out)) in
           C.check (C.F.equal got model) "%s without %s: %s" what (String.concat " " (List.map string_of_int out)) (C.show_diff got model);
           C.check (not (C.F.exists names got)) "%s: a thing left out is named" what;
           hidden := !hidden + List.length before - C.F.cardinal got;
@@ -451,18 +449,20 @@ let without_edges () =
   let rc = ok "w" (write db [ Add (-1, mail, Text "m"); Add (-2, mail, Text "m"); Add (-1, likes, Link (-3)); Add (-3, mail, Text "z"); Add (-3, likes, Link (-3)) ]) in
   let a = thing rc (-1) and b = thing rc (-2) and z = thing rc (-3) in
   let v = view db in
-  C.check (match without_ops v [ mail ] with Error (Invalid _) -> true | _ -> false) "a property: invalid";
-  C.check (match without_ops v [ 3 ] with Error (Invalid _) -> true | _ -> false) "a system thing: invalid";
-  C.check (without_ops v [ z + 50 ] = Ok [] && without_ops v [] = Ok []) "nothing said, nothing taken away";
-  C.check (List.length (ok "z" (without_ops v [ z; z ])) = 3) "a thing linked to itself: each fact once";
-  C.check (match Without.ops ~cap:2 v [ z ] with Error (Too_many 2) -> true | _ -> false) "past the cap: too many";
-  C.check (match Without.ops ~cap:3 v [ z ] with Ok _ -> true | _ -> false) "at the cap: made";
+  C.check (match without v [ mail ] with Error (Invalid _) -> true | _ -> false) "a property: invalid";
+  C.check (match without v [ 3 ] with Error (Invalid _) -> true | _ -> false) "a system thing: invalid";
+  let ops ?cap ?outside l = match Without.plan ?cap ?outside v l with Ok p -> List.length (Without.ops p) | Error _ -> -1 in
+  C.check (ops [ z + 50 ] = 0 && ops [] = 0 && states (ok "none" (without v [])) = states v) "nothing said, nothing taken away";
+  C.check (ops [ z; z ] = 3) "a thing linked to itself: each fact once";
+  C.check (match Without.plan ~cap:2 v [ z ] with Error (Too_many 2) -> true | _ -> false) "past the cap: too many";
+  C.check (ops ~cap:3 [ z ] = 3) "at the cap: made";
+  C.check (match without v (List.init (Without.max_things + 1) Fun.id) with Error (Invalid m) -> C.contains m "1000000 things at most" | _ -> false) "past the things a view is made without: refused before they are looked at";
+  C.check (match without ~outside:[ likes ] v [ z ] with Error (Invalid m) -> C.contains m "p/likes names things of this database only" | _ -> false) "outside: a link of this database's things: invalid";
   (* a and b one by their mail: without b, a is itself again, its own facts there *)
   ignore (ok "one mail" (define db [ { name = "one"; vars = 3; where = [ { e = Var 0; p = mail; v = Var 2 }; { e = Var 1; p = mail; v = Var 2 } ]; ranges = []; head = Give { e = Var 0; p = Schema.p_same; v = Var 1 } } ]));
   let v = view db in
   C.check (List.mem b (same v a)) "a and b are one";
-  let f = fork v in
-  ignore (ok "without b" (write f (ok "b" (without_ops v [ b ]))));
+  let f = fork (ok "without b" (without v [ b ])) in
   C.check (same (view f) a = [ a ]) "without b, a is itself";
   C.check (values (view f) a mail = [ Text "m" ] && values (view f) a likes = [ Link z ]) "a's own facts stay";
   C.check (values (view f) b mail = []) "nothing is said of b";
@@ -471,10 +471,46 @@ let without_edges () =
   let[@warning "-8"] [ n; m ] = ok "declare" (declare db [ prop "q/n" Tint; prop "q/m" Tint ]) in
   let x = thing (ok "x" (write db [ Add (-1, n, Int 1); Add (-1, m, Int 2) ])) (-1) in
   ok "drop" (migrate db [ Drop "q/n" ]);
-  let f = fork (view db) in
-  (match without_ops (view db) [ x ] with
-   | Ok ops -> C.check (match write f ops with Ok _ -> values (view f) x m = [] | Error e -> C.fail "retired: %s" (Cepheus.message e); false) "a thing with a dropped property left out"
-   | Error e -> C.fail "retired: %s" (Cepheus.message e))
+  (match without (view db) [ x ] with
+   | Ok v -> C.check (values v x m = []) "a thing with a dropped property left out"
+   | Error e -> C.fail "retired: %s" (Cepheus.message e));
+  (* nothing is deleted: a link that names a kind, to a thing that stops being of it with what is taken away *)
+  List.iter
+    (fun od ->
+      let db = fork empty in
+      let[@warning "-8"] [ title; parent; body; on ] =
+        ok "kinds" (declare db [ prop "page/title" Ttext; prop "page/parent" Tlink; prop "note/body" Ttext; prop "note/on" Tlink ]) in
+      ok "to" (link_to db [ (parent, "page", Refuse); (on, "page", od) ]);
+      let rc = ok "pages" (write db [ Add (-1, title, Text "Secret"); Add (-2, parent, Link (-1)); Add (-3, body, Text "seen"); Add (-3, on, Link (-2)) ]) in
+      let secret = thing rc (-1) and page = thing rc (-2) and note = thing rc (-3) in
+      match without (view db) [ secret ] with
+      | Ok v -> C.check (values v note body = [ Text "seen" ] && values v note on = [ Link page ] && values v page parent = []) "a note of a page whose only fact was its link: there, whole"
+      | Error e -> C.fail "a link's onDelete refused the view: %s" (Cepheus.message e))
+    [ Refuse; Cascade; Clear ];
+  section "without: constraints, rules that name a thing, links outside";
+  let db = fork empty in
+  let[@warning "-8"] [ a; fine; tag; by ] = ok "declare" (declare db [ prop ~many:true "b/a" Ttext; prop ~many:true "b/ok" Tlink; prop ~many:true "b/tag" Tlink; prop ~many:true "b/by" Tlink ]) in
+  let pat e p v : pattern = { e; p; v } in
+  let must = { name = "must-ok"; vars = 3; where = [ pat (Var 0) a (Var 1); pat (Var 0) (Rules.absent 0 fine) (Var 2) ]; ranges = []; head = Never } in
+  ignore (ok "never" (define db [ must ]));
+  let rc = ok "w" (write db [ Add (-1, a, Text "Secret"); Add (-1, fine, Link (-1)); Add (-2, a, Text "seen"); Add (-2, fine, Link (-1)); Add (-3, a, Text "c"); Add (-3, fine, Link (-3)) ]) in
+  let secret = thing rc (-1) and x = thing rc (-2) and c = thing rc (-3) in
+  ignore (ok "rules" (define db
+    [ { name = "in-head"; vars = 1; where = [ pat (Var 0) a (Val (Text "seen")) ]; ranges = []; head = Give (pat (Var 0) tag (Thing secret)) };
+      { name = "of-it"; vars = 1; where = [ pat (Var 0) a (Val (Text "seen")) ]; ranges = []; head = Give (pat (Thing secret) tag (Var 0)) };
+      { name = "not-it"; vars = 2; where = [ pat (Var 0) a (Var 1); pat (Var 0) (Rules.absent 0 fine) (Thing secret) ]; ranges = []; head = Give (pat (Var 0) by (Var 0)) };
+      { name = "other"; vars = 2; where = [ pat (Var 0) a (Var 1) ]; ranges = []; head = Give (pat (Var 0) tag (Var 0)) } ]));
+  let v = ok "a constraint broken by what is gone" (without (view db) [ secret ]) in
+  C.check (values v secret tag = [] && values v x tag = [ Link x ]) "a rule whose head names it is left out, the others stay";
+  C.check (values v c by = [] && values v x by = []) "and one whose Not names it: no absence of the view's own";
+  C.check (List.map (fun (_, (n, _)) -> n) (Schema.rules v.schema) |> List.sort compare = [ "must-ok"; "other" ]) "the rules left";
+  let f = fork v in
+  C.check (Result.is_ok (write f [ Add (c, a, Text "more") ])) "an operation that breaks nothing is written beside what the view breaks";
+  C.check (match write f [ Add (-1, a, Text "alone") ] with Error (Invalid m) -> C.contains m "constraint must-ok" | _ -> false) "one that breaks the constraint itself is refused";
+  C.check (match write f [ Retract (c, fine, Link c) ] with Error (Invalid _) -> true | _ -> false) "and one that takes away what kept it";
+  ignore (ok "mark" (write db [ Add (by, Schema.p_outside, Bool true); Add (x, by, Link secret) ]));
+  C.check (values (ok "outside" (without ~outside:[ by ] (view db) [ secret ])) x by = [ Link secret ]) "a link outside is left as it is";
+  C.check (values (ok "default" (without (view db) [ secret ])) x by = []) "and taken away by default"
 
 let () =
   let seeds = ref 6 in

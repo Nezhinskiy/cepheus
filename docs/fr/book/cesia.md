@@ -1894,7 +1894,7 @@ le faire, et en défait un :
 | `cepheus.Groups(filter, db)` | les groupes qui passent un filtre (auteur, raison, temps, choses, numéros), les plus récents d'abord |
 | `cepheus.History(things, db)` | les groupes qui ont changé ces choses, chacun avec ses changements de celles-ci |
 | `cepheus.At(group, db)` | la base telle qu'elle était après un groupe : un handle pour lire, en lecture seule |
-| `cepheus.Suppose(db, ops, rules, without)` | la base maintenant avec ces opérations écrites (et ces règles définies, et des choses laissées de côté) : un handle pour lire |
+| `cepheus.Suppose(db, ops, rules, without, outside)` | la base maintenant avec ces opérations écrites (et ces règles définies, et des choses laissées de côté, sauf les liens des champs `outside`) : un handle pour lire |
 | `cepheus.Revert(groups, db)` | une écriture qui défait ce que des groupes ont affirmé |
 | `cepheus.Restore(things, group, db)` | une écriture qui donne à ces choses les faits qu'elles avaient après un groupe |
 
@@ -1991,14 +1991,53 @@ Lyon 3 Ok({Due: missing, Clear: true})
   ceux-là est parti, un fait qu'une autre preuve donne reste, et `Why` donne cette preuve ; un `Not` et un agrégat
   comptent ce qui reste. C'est ce que chaque lecteur peut conclure des faits qu'il peut voir [Baader 2012] : une
   conclusion reste quand une de ses justifications (un ensemble de faits qui suffit à la prouver) est entière.
-- **Ce qui ne part pas** : un fait qu'une règle donne d'une chose qu'elle nomme elle-même (son numéro écrit dans
-  `Then`), et un texte qui cite une chose par son nom.
-- Un lien compte par son numéro, y compris un lien vers une chose d'une autre base (`outside = true`) : celui dont le
-  numéro est celui d'une chose laissée de côté part aussi.
+- **Seulement les choses nommées.** Les blocs, les fichiers, les étapes ou les changements d'une page sont des choses à
+  part entière : le programme les liste aussi ([ci-dessous](#les-choses-dune-chose)). Un texte qui cite une chose par
+  son nom reste tel quel.
+- **Une règle qui nomme l'une d'elles** (son numéro dans `Where`, `Then` ou `Ranges`) est laissée de côté en entier :
+  elle dirait quelque chose de cette chose, ou lirait une absence que seule la vue a.
+- **Un axiome part en entier.** Un `owl.IntersectionOf` « A et B » sans B n'est pas lu comme « A », qui dirait plus que
+  la base : une classe perd toute sa définition quand un de ses membres, sa propriété ou sa classe est laissé de côté,
+  et un `owl.HasKey` toutes ses propriétés. Une expression de classe sans nom à elle part avec les axiomes qui la
+  nomment. Une vue ne déduit donc jamais ce que la base ne déduit pas, sauf ce que lit un `Not` ou un agrégat.
+- **Rien n'est supprimé** : le `onDelete` d'un lien ne suit pas et ne refuse pas, et ce qui était lié à ces choses reste.
+- **Une contrainte** (une règle dont le `Then` est `Never`) ne refuse pas la vue : ce que la vue enfreint faute de ces
+  choses se lit tel quel, un programme n'y compte donc pas sur ses contraintes. Une contrainte juge ce que `ops` et
+  `rules` changent : une opération qui en enfreint une elle-même est un `Err`, comme dans la base.
+- **Les liens vers une autre base.** Un lien compte par son numéro, quelle que soit sa base. Quand les liens d'un champ
+  tiennent les numéros des choses d'une autre base (`outside = true` : les comptes des pages d'un tenant), un compte qui
+  a le numéro d'une page laissée de côté partirait aussi : nommez ces champs dans `outside`, comme
+  `outside = [Sheet.By]`, et ils restent tels quels. Un champ qui n'est pas déclaré avec `outside = true` y est
+  `"invalid"`.
 - **Ensuite** `rules` et `ops` : ce qui est écrit de ces choses dans la vue y est.
 - Il ne faut que le droit de lire. Un token avec des [droits par kind](server.md#les-droits-g16) qui ne peut pas lire un
   des faits à enlever reçoit un `Err` de Code `"denied"`. Le numéro d'une propriété ou d'une règle est `"invalid"`.
-- Les faits enlevés comptent dans les 1 000 000 de changements de la vue (`"too_large"` au-delà).
+- `without` tient 1 000 000 de choses au plus, et les faits enlevés comptent dans les 1 000 000 de changements de la
+  vue : un `Err` de Code `"too_large"` au-delà de l'un ou de l'autre.
+
+#### Les choses d'une chose
+
+Une feuille d'un wiki et ses blocs. Sans la feuille seule, ses blocs disent encore ce qu'elle contient ; le programme
+les liste. `By` tient le numéro d'un compte, d'une autre base :
+
+```cesia norun
+Sheet = cepheus.Kind("sheet", {Title: cepheus.Text(), By: cepheus.Link()})
+Block = cepheus.Kind("block", {In: cepheus.Link(to = "sheet"), Body: cepheus.Text()})
+wiki = result.Unwrap(cepheus.Fork(cepheus.Empty, [Sheet, Block], outside = true))
+insert(kind, fields) = result.Unwrap(cepheus.Insert(kind, fields, wiki))
+plans = insert(Sheet, {Title: "Plans", By: 70001})
+insert(Block, {In: plans, Body: "We buy the mill"})
+insert(Block, {In: plans, Body: "In June"})
+bodies(d) = [r.T for r in result.Unwrap(cepheus.Find(2, (b, t) -> {Where: [[b, Block.Body, t]], Give: {T: t}, Sort: [t]}, d))]
+inside(s) = [r.B for r in result.Unwrap(cepheus.Find(1, (b) -> {Where: [[b, Block.In, s]], Give: {B: b}}, wiki))]
+io.Print(bodies(result.Unwrap(cepheus.Suppose(wiki, without = [plans]))))
+io.Print(bodies(result.Unwrap(cepheus.Suppose(wiki, without = list.Concat([plans], inside(plans)), outside = [Sheet.By]))))
+```
+
+```text
+["In June", "We buy the mill"]
+[]
+```
 
 ## Les documents RDF : Load, Loads et Dump
 

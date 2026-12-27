@@ -25,7 +25,9 @@ For Celestial's knowledge tool:
   refused with its cycle.
 - `owl.Mapping()` gives a loaded document's restrictions, domains and characteristics to the rules and the reasoner;
   `Undefine(names, db)` removes rules.
-- `Suppose(db, without = things)`: a view in which nothing is said of these things.
+- `Suppose(db, without = things)`: a view in which nothing is said of these things; `outside = [fields]` keeps the links
+  that hold the numbers of another database's things.
+- The EL reasoner reads an individual whose type is an intersection or `owl:Nothing`, which it refused or passed over.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin

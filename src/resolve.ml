@@ -261,8 +261,9 @@ module Out = struct
 end
 
 (* [reason]: what the rules make of the group's asserted changes (Reason.run; the background path of a change gives
-   its own, Engine) *)
-let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.run ~v0 v changes words) (v0 : Store.view) ~n ~time ~by ~why ops =
+   its own, Engine). [leaving]: the group takes away what a view is made without (Without): no thing is deleted by it, so
+   a link to a thing that stops being of its kind does nothing (no cascade, no refusal), and no constraint refuses it *)
+let resolve ?(bootstrap = false) ?(leaving = false) ?(reason = fun ~v0 v changes words -> Reason.run ~enforce:(not leaving) ~v0 v changes words) (v0 : Store.view) ~n ~time ~by ~why ops =
   try
     (* new things: negative ids, numbered in order of first use *)
     let temps = Hashtbl.create 4 and order = ref [] in
@@ -432,7 +433,7 @@ let resolve ?(bootstrap = false) ?(reason = fun ~v0 v changes words -> Reason.ru
       ops;
     (* links that name a kind: what their facts do when the thing they link to stops being of it, and the things
        they link to after the group *)
-    if Schema.has_links !v.schema then begin
+    if Schema.has_links !v.schema && not leaving then begin
       let ix = Schema.index !v.schema in
       (* the things that lost an asserted fact of a kind some link names, followed in order: a thing no longer of
          the kind is lost, and each link to it does what its property says: cascade deletes the linking thing in its

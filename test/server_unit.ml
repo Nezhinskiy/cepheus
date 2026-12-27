@@ -195,9 +195,10 @@ let rand_request r =
     let ints k = List.init (Rng.int r k) (fun _ -> Rng.int r 100_000) in
     match Rng.int r 7 with
     | 0 ->
+      let without = ints 4 in
       Wire.View { db = Rng.int r 4; at = opt (fun () -> Rng.int r 1000);
                   ops = List.init (Rng.int r 3) (fun _ -> Resolve.Add (Rng.int r 100 - 50, Rng.int r 40, rand_value r));
-                  rules = List.init (Rng.int r 2) (fun i -> Printf.sprintf "r%d" i, "rule text"); without = ints 4 }
+                  rules = List.init (Rng.int r 2) (fun i -> Printf.sprintf "r%d" i, "rule text"); without; outside = (if without = [] then [] else ints 3) }
     | 1 -> Wire.Unview (Wire.view_base + Rng.int r 20)
     | 2 ->
       let filter =
@@ -2106,7 +2107,7 @@ let view_budget () =
   ignore (Result.get_ok (let b = Engine.prepare e [| List.map (fun (e, q, x) -> Resolve.Add (e, q, x)) (Schema.facts 16 { Schema.name = "v/n"; typ = Tint; many = true; unique = false }), 0, "t" |] in (Engine.commit e b).(0)));
   let adds n = List.init n (fun i -> Resolve.Add (-1, 16, Value.Int i)) in
   let w = session () and w2 = session () in
-  let suppose ask n = ask (Wire.View { db = 0; at = None; ops = adds n; rules = []; without = [] }) in
+  let suppose ask n = ask (Wire.View { db = 0; at = None; ops = adds n; rules = []; without = []; outside = [] }) in
   let code = function Some (Wire.Err e) -> e.code | Some _ -> "ok" | None -> "none" in
   let id = function Some (Wire.Viewed i) -> i | _ -> -1 in
   check (code (suppose w 11) = "too_large") "views: a Suppose view of 11 changes past a cap of 10: too_large";
@@ -2116,7 +2117,7 @@ let view_budget () =
   (* a view without a thing: its facts and the links to it count as its changes *)
   let b1 = Engine.prepare e [| Resolve.Add (-1, 16, Value.Int 0) :: List.init 11 (fun i -> Resolve.Add (-1, 16, Value.Int (i + 1))), 0, "t" |] in
   let big = match (Engine.commit e b1).(0) with Ok r -> snd (List.hd r.Engine.things) | Error _ -> -1 in
-  check (code (w (Wire.View { db = 0; at = None; ops = []; rules = []; without = [ big ] })) = "too_large") "views: without a thing of 12 facts past a cap of 10: too_large";
+  check (code (w (Wire.View { db = 0; at = None; ops = []; rules = []; without = [ big ]; outside = [] })) = "too_large") "views: without a thing of 12 facts past a cap of 10: too_large";
   check (code (write_in w a 3) = "too_large") "views: 3 more changes in it pass its cap: too_large";
   check (code (write_in w a 2) = "ok") "views: 2 more fit (10 in all)";
   let b = id (suppose w2 8) in

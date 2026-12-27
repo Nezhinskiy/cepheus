@@ -612,17 +612,28 @@ At(group, db) = at(db, group)
     without, a list of things, makes a view in which nothing is said of them: every fact a program wrote about one of
     them, and every link to one, is taken away first, before the rules and the operations. What follows from those
     facts alone is gone; a deduction that another proof gives stays, and Why gives that proof. So the view answers a
-    reader who may not see these things: its lists, its counts and its deductions are those of what is left. A rule
-    that names a thing itself (its number in Then) still gives it. A link counts by its number, also one that names a
-    thing of another database (outside = true). A property or a rule is an Err of Code "invalid". It needs the right
-    to read alone; a token with rights per kind that may not read one of the facts to take away gets an Err of Code
-    "denied". A view holds 1,000,000 changes at most, the facts taken away among them: an Err of Code "too_large" past
-    them.
+    reader who may not see these things: its lists, its counts and its deductions are those of what is left.
 
       q = cepheus.Suppose(db, without = [lea])?
-      cepheus.Find(1, (x) -> {Where: [[x, Device.Owner, lea]], Give: {X: x}}, q)? --> [] *)
-defn Suppose(db, ops = [], rules = [], without = [])
-  v = suppose(db, without)?
+      cepheus.Find(1, (x) -> {Where: [[x, Device.Owner, lea]], Give: {X: x}}, q)? --> []
+
+    Only the things named are left out: the blocks or the files of a page are things of their own, to name too. A rule
+    that names one of them is left out as well, and an axiom goes whole (an owl.IntersectionOf without one member would
+    say more than the database does). Nothing is deleted: no onDelete follows, and a rule that gives Never does not
+    refuse the view; it judges the operations and the rules given, not what the view lacks.
+
+    outside, a list of fields: links whose numbers are those of another database's things (fields declared with
+    outside = true: the accounts of a tenant's pages). They are left as they are; a link not listed counts by its
+    number, whatever database it is of.
+
+      q = cepheus.Suppose(db, without = hidden, outside = [Page.By])?
+
+    A property or a rule in without, or a field of this database's things in outside, is an Err of Code "invalid". It
+    needs the right to read alone; a token with rights per kind that may not read one of the facts to take away gets an
+    Err of Code "denied". without holds 1,000,000 things at most, and a view as many changes, the facts taken away among
+    them: an Err of Code "too_large" past them. *)
+defn Suppose(db, ops = [], rules = [], without = [], outside = [])
+  v = suppose(db, without, outside)?
   if not isNone(rules)
     made = define(v, rules)
     if result.IsErr(made)

@@ -609,5 +609,9 @@ let history db things ~limit ~before = read_groups (fun () -> History.history (p
 let revert_ops v gs ~later ~partial = Result.map_error Engine.of_resolve (History.revert_ops v gs ~later ~partial)
 let restore_ops v ~past things = History.restore_ops v ~past things
 
-let without_ops v things =
-  match Without.ops v things with Ok ops -> Ok ops | Error (Failed e) -> Error (Engine.of_resolve e) | Error (Too_many _) -> assert false (* no cap given *)
+let without ?outside v things =
+  let made = Result.bind (Without.plan ?outside v things) (fun p -> Without.apply p ~time:(Disk.real.now ())) in
+  match made with
+  | Ok (v, _) -> Ok v
+  | Error (Failed e) -> Error (Engine.of_resolve e)
+  | Error (Too_many _ | Denied) -> assert false (* neither a cap nor rights given *)

@@ -139,9 +139,9 @@ Rl() = [{Rule: name, Library: "owl"} for name in names]
       cepheus.Load(document, "ofn", db)?
       cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db)?
 
-    Define sets RDF's vocabulary up first, when the database has none. The three rules of the reasoner's own inputs
-    (reflexive properties, owl:hasSelf) are left out of a database without dl.Inputs; defined again once it is
-    declared, they come. A rule beside them may hold a Not or an aggregate. *)
+    Define sets RDF's vocabulary up first, when the database has none. Three of the rules give the reasoner's own inputs
+    (reflexive properties, owl:hasSelf), which dl.Inputs declares: beside dl.El(), a database without it is an Err of
+    Code "invalid" that names it; without the reasoner nothing reads them, and they are left out. A rule beside them may hold a Not or an aggregate. *)
 Mapping() = [{Rule: "rdf/map-$name", Library: "rdf"} for name in mapped]
 
 names = [

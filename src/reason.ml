@@ -4560,17 +4560,19 @@ let upper_rules (v : Store.view) =
 let [@inline never] computes (v : Store.view) =
   List.exists (fun (_, (name, text)) -> match Rules.of_text name text with Ok r -> Rules.has_exprs r | Error _ -> false) (Schema.rules v.schema)
 
-let rec run ?background ?limit ?stop ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
+(* [enforce]: whether the constraints (Never) refuse; false for a view without some things (Without), whose removal is
+   no change of a program's *)
+let rec run ?background ?limit ?stop ?apart ?(enforce = true) ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
   let t0 = Unix.gettimeofday () in
-  match run_ ?background ?limit ?stop ?apart ~v0 v changes words with
-  | r -> seconds := !seconds +. (Unix.gettimeofday () -. t0); el ?background ?limit ?stop ?apart ~v0 r
+  match run_ ?background ?limit ?stop ?apart ~enforce ~v0 v changes words with
+  | r -> seconds := !seconds +. (Unix.gettimeofday () -. t0); el ?background ?limit ?stop ?apart ~enforce ~v0 r
   | exception e -> seconds := !seconds +. (Unix.gettimeofday () -. t0); raise e
 
 (* the EL reasoner, a stratum of its own: its outputs after the rules' (El_view, in its plugin, loaded here at the first
    group that needs it: El_hook), then the rules above it (those that read its facts: Rules.upper) on its changes. A
    change of the axioms (or of the reasoner's rule) is a change: in the background in the threaded writer,
    under a change's budget *)
-and el ?(background = false) ?limit ?stop ?apart ~(v0 : Store.view) ((v, changes) : Store.view * Group.change array) =
+and el ?(background = false) ?limit ?stop ?apart ~enforce ~(v0 : Store.view) ((v, changes) : Store.view * Group.change array) =
   if not (Schema.has_rules v.schema || Schema.has_rules v0.schema) then v, changes
   else if not (El_hook.enabled v || El_hook.enabled v0) then v, changes
   else begin
@@ -4610,7 +4612,7 @@ and el ?(background = false) ?limit ?stop ?apart ~(v0 : Store.view) ((v, changes
     in
     let t0 = Unix.gettimeofday () in
     match impl.after ~v0 ~limit v changes with
-    | r -> el_seconds := !el_seconds +. (Unix.gettimeofday () -. t0); if ups = [] then r else above ~limit ?stop ?apart ~n:(Array.length changes) v r
+    | r -> el_seconds := !el_seconds +. (Unix.gettimeofday () -. t0); if ups = [] then r else above ~limit ?stop ?apart ~enforce ~n:(Array.length changes) v r
     | exception El_hook.Refused m -> raise (Refused m)
   end
 
@@ -4620,7 +4622,7 @@ and el ?(background = false) ?limit ?stop ?apart ~(v0 : Store.view) ((v, changes
    retracted), on the view [v1] the first run left. The rules below it read none of its facts, so only those above
    derive anything in the second run; a fact the first run derived and the second takes back (or the other way) is in
    neither's changes. *)
-and above ~limit ?stop ?apart ~n (v1 : Store.view) ((v2, ch2) : Store.view * Group.change array) =
+and above ~limit ?stop ?apart ~enforce ~n (v1 : Store.view) ((v2, ch2) : Store.view * Group.change array) =
   let k = Array.length ch2 - n in
   if k = 0 then v2, ch2
   else begin
@@ -4630,7 +4632,7 @@ and above ~limit ?stop ?apart ~n (v1 : Store.view) ((v2, ch2) : Store.view * Gro
           { ch with kind = (match ch.kind with Group.Derived -> Group.Added | Underived -> Retracted | x -> x) })
     in
     let words = Array.map (fun (ch : Group.change) -> match Store.word v2 ch.v with Some w -> w | None -> -1) input in
-    let v3, out = run_ ~limit ?stop ?apart ~v0:v1 v2 input words in
+    let v3, out = run_ ~limit ?stop ?apart ~enforce ~v0:v1 v2 input words in
     let derived = Array.sub out k (Array.length out - k) in
     if Array.length derived = 0 then v3, ch2
     else begin
@@ -4653,7 +4655,7 @@ and above ~limit ?stop ?apart ~n (v1 : Store.view) ((v2, ch2) : Store.view * Gro
     end
   end
 
-and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
+and run_ ?(background = false) ?limit ?(stop = never) ?apart ~enforce ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) =
   let same_key = Schema.rules_key v0.schema = Schema.rules_key v.schema in
   if same_key && not (Schema.has_rules v.schema) then v, changes
   else if background && (not same_key) && not (computes v || computes v0) then raise Background
@@ -4685,9 +4687,9 @@ and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) 
     in
     incr (if prog == gen then gen_groups else spec_groups);
     let go prog ~whole =
-      match reason ?limit ?apart ~whole ~stop ~removed ~added_idx ~v0 v changes words prog same with
+      match reason ?limit ?apart ~enforce ~whole ~stop ~removed ~added_idx ~v0 v changes words prog same with
       | r -> r
-      | exception Respec (fp, fw) -> incr respecs; unsettle v [ (fp, fw) ]; reason ?limit ?apart ~whole ~stop ~removed ~added_idx ~v0 v changes words gen same
+      | exception Respec (fp, fw) -> incr respecs; unsettle v [ (fp, fw) ]; reason ?limit ?apart ~enforce ~whole ~stop ~removed ~added_idx ~v0 v changes words gen same
     in
     match go prog ~whole:(not same) with
     | r -> r
@@ -4699,7 +4701,7 @@ and run_ ?(background = false) ?limit ?(stop = never) ?apart ~(v0 : Store.view) 
       else go gen ~whole:true
   end
 
-and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : int list) ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) prog same =
+and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added_idx : int list) ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) prog same =
     Option.iter (fun a -> a.an <- 0) apart;
     let reads p = if p < prog.np then Char.code (Bytes.unsafe_get prog.reads p) else 0 in
     (* an aggregate's property holds only what its rule gives: no write asserts it, under the rules after the group (a
@@ -4910,7 +4912,7 @@ and reason ?limit ?apart ~whole ~stop ~(removed : Rules.t list) ~(added_idx : in
         if c.hd.nh > 0 then ignore (sink_heads c ~final:true);
         (* the constraints: an instance that involves a fact this group made present refuses it, or whose Not the
            group made true *)
-        if Array.exists Fun.id prog.never then begin
+        if enforce && Array.exists Fun.id prog.never then begin
           let violation pl =
             let r = prog.rules.(pl.ri) in
             refuse "constraint %s: %s" r.name

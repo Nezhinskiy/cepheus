@@ -192,7 +192,7 @@ type request =
       (** version 16: the proofs of facts (thing, property, value) in the database, at most [limit] nodes in all (1 to
           100,000), the ones past it Cut; [view] is 0 (a view's id is named in place of the database, as for any
           read) *)
-  | View of { db : int; at : int option; ops : Resolve.op list; rules : (string * string) list; without : int list }
+  | View of { db : int; at : int option; ops : Resolve.op list; rules : (string * string) list; without : int list; outside : int list }
       (** version 16: a view held for the connection: [at], the database as it was after that group, read only; none,
           a fork of the database now (Suppose), the asserted facts of these things ([without]) and the links to them
           taken away, then these rules (name, text) defined in it, then these operations written: its writes stay in
@@ -697,7 +697,9 @@ let put_request b = function
     Option.iter (Codec.put_int b) v.at;
     if v.without <> [] then begin
       Codec.put_varint b (List.length v.without);
-      List.iter (Codec.put_varint b) v.without
+      List.iter (Codec.put_varint b) v.without;
+      Codec.put_varint b (List.length v.outside);
+      List.iter (Codec.put_varint b) v.outside
     end;
     Codec.put_varint b (List.length v.rules);
     List.iter (fun (n, t) -> Codec.put_string b n; Codec.put_string b t) v.rules;
@@ -822,10 +824,12 @@ let get_request kind (r : Codec.reader) =
       let flags = Codec.get_byte r in
       if flags > 3 then raise (Malformed "a view's flags are 0 to 3");
       let at = if flags land 1 = 0 then None else Some (Codec.get_int r) in
-      let without = if flags land 2 = 0 then [] else List.init (count r) (fun _ -> Codec.get_varint r) in
+      let ids () = List.init (count r) (fun _ -> Codec.get_varint r) in
+      let without = if flags land 2 = 0 then [] else ids () in
+      let outside = if flags land 2 = 0 then [] else ids () in
       let rules = List.init (count r) (fun _ -> let n = Codec.get_string r in n, Codec.get_string r) in
       let ops = List.init (count r) (fun _ -> get_op r) in
-      View { db; at; ops; rules; without }
+      View { db; at; ops; rules; without; outside }
     else if kind = k_unview then Unview (Codec.get_varint r)
     else if kind = k_groups then
       let db = Codec.get_varint r in

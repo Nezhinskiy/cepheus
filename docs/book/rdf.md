@@ -217,8 +217,8 @@ say it (kept up to date by every later write, retractions included), and the loa
 | `owl:NegativePropertyAssertion` | `owl:sourceIndividual`, `owl:targetIndividual` as they are; `owl:assertionProperty` by a rule |
 
 These rules are defined by `cepheus load --reason`, and by a Cesia program with **`owl.Mapping()`**: a document that
-`cepheus.Load` brought is reasoned on once the program defines them, beside `owl.Rl()` or `dl.El()`
-([an example](reasoner.md#a-loaded-document-owlmapping)):
+`cepheus.Load` brought is reasoned on once the program defines them, beside `owl.Rl()` or `dl.El()` (with `dl.Inputs`
+declared, for the latter; [an example](reasoner.md#a-loaded-document-owlmapping)):
 
 ```text
 cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db)

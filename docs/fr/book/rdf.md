@@ -229,7 +229,7 @@ retraits compris), et la **dernière étape** du chargement là où il ne sait p
 
 Ces règles sont définies par `cepheus load --reason`, et par un programme Cesia avec **`owl.Mapping()`** : on raisonne
 sur un document que `cepheus.Load` a apporté dès que le programme les définit, à côté d'`owl.Rl()` ou de `dl.El()`
-([un exemple](reasoner.md#un-document-chargé--owlmapping)) :
+(`dl.Inputs` déclaré, pour ce dernier ; [un exemple](reasoner.md#un-document-chargé--owlmapping)) :
 
 ```text
 cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db)

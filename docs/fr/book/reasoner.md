@@ -179,6 +179,7 @@ repairs = text.Join("\n", [
 result.Unwrap(cepheus.Load(repairs, "ttl", db))
 above() = list.Sort([iri(r.C) for r in result.Unwrap(cepheus.Find(1, (c) -> {Where: [[laptop, dl.SubClassOf, c]], Give: {C: c}}, db))])
 io.Print(above())
+result.Unwrap(cepheus.Declare([dl.Inputs], db))
 result.Unwrap(cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db))
 io.Print(above())
 ```
@@ -190,8 +191,10 @@ io.Print(above())
 
 Avec le mapping, le reasoner sait qu'avoir une batterie, c'est avoir une pièce (un portable est réparable), et que ce
 qui a une pièce est un assemblage (le domaine de `:hasPart`). Les règles du mapping suivent chaque écriture d'après, les
-chargements compris : un programme les définit une fois, à son démarrage. Les trois règles d'`owl:ReflexiveProperty` et
-d'`owl:hasSelf` ont besoin de `dl.Inputs` ; sans lui elles sont laissées de côté, et rien n'est dit.
+chargements compris : un programme les définit une fois, à son démarrage. Trois d'entre elles donnent ce
+que `dl.Inputs` déclare (`owl:ReflexiveProperty` et `owl:hasSelf`, que le reasoner lit là) : à côté de `dl.El()`, une
+base sans lui est un `Err` de Code `"invalid"` qui le nomme. Avec `owl.Rl()` seul, rien ne les lit, et elles sont
+laissées de côté.
 
 ## Le vocabulaire
 

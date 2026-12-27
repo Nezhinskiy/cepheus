@@ -163,6 +163,7 @@ repairs = text.Join("\n", [
 result.Unwrap(cepheus.Load(repairs, "ttl", db))
 above() = list.Sort([iri(r.C) for r in result.Unwrap(cepheus.Find(1, (c) -> {Where: [[laptop, dl.SubClassOf, c]], Give: {C: c}}, db))])
 io.Print(above())
+result.Unwrap(cepheus.Declare([dl.Inputs], db))
 result.Unwrap(cepheus.Define(list.Concat(owl.Mapping(), dl.El()), db))
 io.Print(above())
 ```
@@ -174,8 +175,10 @@ io.Print(above())
 
 With the mapping, the reasoner knows that having a battery is having a part (a laptop is repairable), and that what has
 a part is an assembly (the domain of `:hasPart`). The mapping's rules keep up with every later write, the loads after
-them included, so a program defines them once, at its start. The three of `owl:ReflexiveProperty` and `owl:hasSelf`
-need `dl.Inputs`; without it they are left out, and nothing is said.
+them included, so a program defines them once, at its start. Three of them give what
+`dl.Inputs` declares (`owl:ReflexiveProperty` and `owl:hasSelf`, which the reasoner reads there): beside `dl.El()`, a
+database without it is an `Err` of Code `"invalid"` that names it. With `owl.Rl()` alone nothing reads them, and they
+are left out.
 
 ## The vocabulary
 

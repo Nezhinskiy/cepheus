@@ -123,7 +123,7 @@ defn isMappingOfAProgramsRestriction()
   link(iri) = cepheus.Predicate(iri, cepheus.Link())
   onProperty = link("$(w3)onProperty")?
   has = link("$(ex)has")?
-  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, onProperty, has])?
+  t = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs, onProperty, has])?
   cepheus.Define(list.Concat(owl.Mapping(), dl.El()), t)?
   thing(name) = cepheus.Thing(name, t)
   restriction = thing("$(w3)Restriction")?
@@ -139,6 +139,22 @@ defn isMappingOfAProgramsRestriction()
     cepheus.Add(n(2), owl.SubClassOf, mobile), cepheus.Add(n(2), owl.Type, restriction),
     cepheus.Add(n(2), onProperty, property), cepheus.Add(n(2), owl.SomeValuesFrom, part)], t)?
   holds([laptop, dl.SubClassOf, mobile], t)?
+end
+
+defn isMappingNamesTheMissingInputs()
+  (** Beside the EL reasoner, the mapping needs dl.Inputs: refused with its name, whichever is defined first; alone or
+      with OWL 2 RL, nothing reads what it would give. *)
+  missed(r) = result.IsErr(r) and r.Error.Code == "invalid" and text.Contains("dl.Inputs", r.Error.Message)
+  empty() = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary])
+  bug.Assert(missed(cepheus.Define(list.Concat(owl.Mapping(), dl.El()), empty()?)), "both at once")
+  t = empty()?
+  cepheus.Define(dl.El(), t)?
+  bug.Assert(missed(cepheus.Define(owl.Mapping(), t)), "the mapping after the reasoner")
+  t = empty()?
+  cepheus.Define(list.Concat(owl.Mapping(), owl.Rl()), t)?
+  bug.Assert(missed(cepheus.Define(dl.El(), t)), "the reasoner after the mapping")
+  cepheus.Declare([dl.Inputs], t)?
+  result.IsOk(cepheus.Define(list.Concat(owl.Mapping(), dl.El()), t))
 end
 
 defn isMappingOfCharacteristics()

@@ -272,6 +272,7 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 | les changements défaits pour une vue passée (`At`) | 1 000 000, au-delà `too_old` nomme le plus ancien groupe atteint | `History.cap` |
 | les groupes d'un appel `Groups` ou `History` ; d'un `Revert` ; les choses d'un `Restore` | de 1 à 1 000 (50 par défaut) ; 1 000 changements par groupe au plus sur un serveur ; 1 000 ; 1 000 | `Wire.max_groups`, `max_changes` |
 | les vues que tient une connexion (`At`, `Suppose`) | 16 ; une vue sans usage pendant 600 s est fermée | `Wire.max_views`, `Views.idle` |
+| les choses sans lesquelles une vue est faite (`without` de `Suppose`) | 1 000 000, puis `too_large` | `Without.max_things` |
 | les changements que tient une vue `Suppose` sur un serveur (écrits en elle, laissés de côté par `without`, et dérivés d'eux) | 1 000 000, puis `too_large` | `History.cap` |
 | les changements que tiennent toutes les vues d'un serveur (défaits pour `At`, tenus par `Suppose`), de toutes les connexions | 4 000 000, puis `too_large` jusqu'à ce qu'une vue se ferme | `Views.budget` |
 | les changements lus pour trouver les groupes d'un `Revert` | 1 000 000, au-delà `too_old` nomme le groupe atteint | `History.cap` |

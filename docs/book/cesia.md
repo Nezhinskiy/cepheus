@@ -1764,7 +1764,7 @@ undoes one:
 | `cepheus.Groups(filter, db)` | the groups that pass a filter (author, reason, time, things, numbers), the newest first |
 | `cepheus.History(things, db)` | the groups that changed these things, each with its changes of them |
 | `cepheus.At(group, db)` | the database as it was after a group: a handle to read, read only |
-| `cepheus.Suppose(db, ops, rules, without)` | the database now with these operations written (and rules defined, and some things left out): a handle to read |
+| `cepheus.Suppose(db, ops, rules, without, outside)` | the database now with these operations written (and rules defined, and some things left out, but for the links of the fields `outside`): a handle to read |
 | `cepheus.Revert(groups, db)` | a write that undoes what groups asserted |
 | `cepheus.Restore(things, group, db)` | a write that gives these things the facts they had after a group |
 
@@ -1858,14 +1858,51 @@ Lyon 3 Ok({Due: missing, Clear: true})
   alone is gone, one that another proof gives stays, and `Why` gives that proof; a `Not` and an aggregate count what is
   left. It is what each reader may conclude from the facts they may see [Baader 2012]: a conclusion stays when one of
   its justifications is whole.
-- **What does not go**: a fact that a rule gives of a thing it names itself (its number written in `Then`), and text
-  that mentions a thing by its name.
-- A link counts by its number, also a link to a thing of another database (`outside = true`): one whose number is that
-  of a thing left out goes too.
+- **Only the things named.** The blocks, the files, the steps or the changes of a page are things of their own: the
+  program lists them too ([below](#the-things-of-a-thing)). A text that mentions a thing by its name stays as it is.
+- **A rule that names one of them** (its number in `Where`, `Then` or `Ranges`) is left out whole: it would say
+  something of the thing, or read an absence that only the view has.
+- **An axiom goes whole.** An `owl.IntersectionOf` "A and B" without B is not read as "A", which would say more than
+  the database does: a class loses its whole definition when one of its members, its property or its class is left out,
+  and an `owl.HasKey` all its properties. A class expression without a name of its own goes with the axioms that name
+  it. So a view never deduces what the database does not, but for what a `Not` or an aggregate reads.
+- **Nothing is deleted**: a link's `onDelete` neither follows nor refuses, and what linked to these things stays.
+- **A constraint** (a rule whose `Then` is `Never`) does not refuse the view: what the view breaks for lack of these
+  things is read as it is, so a program does not count on its constraints there. A constraint judges what `ops` and
+  `rules` change: an operation that breaks one itself is an `Err`, as in the database.
+- **Links to another database.** A link counts by its number, whatever database it is of. When the links of a field
+  hold the numbers of another database's things (`outside = true`: the accounts of a tenant's pages), an account with
+  the number of a page left out would go too: name these fields in `outside`, as `outside = [Sheet.By]`, and they stay
+  as they are. A field that was not declared with `outside = true` is `"invalid"` there.
 - **Then** `rules` and `ops`: what is written of these things in the view is there.
 - It needs the right to read alone. A token with [rights per kind](server.md#rights-g16) that may not read one of the
   facts to take away gets an `Err` of Code `"denied"`. The number of a property or of a rule is `"invalid"`.
-- The facts taken away count among the view's 1,000,000 changes (`"too_large"` past them).
+- `without` holds 1,000,000 things at most, and the facts taken away count among the view's 1,000,000 changes: an `Err`
+  of Code `"too_large"` past either.
+
+#### The things of a thing
+
+A sheet of a wiki and its blocks. Without the sheet alone, its blocks still say what is in it; the program lists them.
+`By` holds an account's number, of another database:
+
+```cesia norun
+Sheet = cepheus.Kind("sheet", {Title: cepheus.Text(), By: cepheus.Link()})
+Block = cepheus.Kind("block", {In: cepheus.Link(to = "sheet"), Body: cepheus.Text()})
+wiki = result.Unwrap(cepheus.Fork(cepheus.Empty, [Sheet, Block], outside = true))
+insert(kind, fields) = result.Unwrap(cepheus.Insert(kind, fields, wiki))
+plans = insert(Sheet, {Title: "Plans", By: 70001})
+insert(Block, {In: plans, Body: "We buy the mill"})
+insert(Block, {In: plans, Body: "In June"})
+bodies(d) = [r.T for r in result.Unwrap(cepheus.Find(2, (b, t) -> {Where: [[b, Block.Body, t]], Give: {T: t}, Sort: [t]}, d))]
+inside(s) = [r.B for r in result.Unwrap(cepheus.Find(1, (b) -> {Where: [[b, Block.In, s]], Give: {B: b}}, wiki))]
+io.Print(bodies(result.Unwrap(cepheus.Suppose(wiki, without = [plans]))))
+io.Print(bodies(result.Unwrap(cepheus.Suppose(wiki, without = list.Concat([plans], inside(plans)), outside = [Sheet.By]))))
+```
+
+```text
+["In June", "We buy the mill"]
+[]
+```
 
 ## RDF documents: Load, Loads and Dump
 
