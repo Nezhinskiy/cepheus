@@ -269,7 +269,7 @@ avec toute la base dans le cache, 278 MB en mémoire après l'ouverture ; avec u
 le format 7, la même base est un run de 54,4 MB et le processus tient 66 MB après son ouverture avec le cache de 1 GiB
 .
 
-À côté des runs : environ 170 octets pour chaque changement depuis le dernier merge. Un merge démarre en arrière-plan
+À côté des runs : environ 330 octets pour chaque changement depuis le dernier merge. Un merge démarre en arrière-plan
 quand les changements dépassent 200 000 ; il écrit le nouveau run dans son fichier au fil de l'eau et n'a besoin que du
 cache, de quelques buffers de page et de 21 octets par page du nouveau run : avec tout dans le
 cache, le cache contient les runs que lit un merge et celui qu'il écrit, et ceux qui sont remplacés le quittent à la
@@ -323,7 +323,8 @@ chose ensemble, comme un chargeur écrit des lignes) n'a pas besoin d'être tri�
 dépasse 256 MiB est refusé (`Invalid`) avant tout merge : découpez un chargement plus grand en groupes en dessous de
 cette taille (9,4 M d'ajouts se codent en environ 94 MB). Plusieurs grands groupes envoyés en même temps par plusieurs
 threads sont écrits dans des frames à eux, chacune dans la limite ([limites](limits.md#les-écritures)). Un grand groupe envoyé pendant un merge prend le chemin
-ordinaire au lieu de l'attendre, et les écritures derrière lui ne l'attendent pas non plus. Son reçu liste
+ordinaire au lieu de l'attendre, et les écritures derrière lui ne l'attendent pas non plus ; un groupe de plus de 100 000 opérations,
+ou un chargement de plusieurs qui les dépassent ensemble, attend le merge, puis prend le chemin rapide. Son reçu liste
 chaque nouvelle chose ; lisez `receipt.things` une fois dans une table plutôt que d'appeler `thing` pour chacune (un
 parcours de la liste à chaque fois). Un chargement laisse quelques runs (à 10 M de faits en deux groupes : le run des
 clients et le run des follows) ; les questions qui font des joins entre eux les lisent tous les deux (plus

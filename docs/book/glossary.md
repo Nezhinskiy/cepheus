@@ -188,7 +188,7 @@ the usual one, both are given.
 - **Delete** (of a thing) — the operation that deletes a thing of a kind, SQL's `DELETE`: the thing's facts of the
   kind retracted at the writer, and the links to it followed, in one group; the thing stays in the history.
   [Cesia](cesia.md#deleting-a-thing)
-- **delta** — the changes since the last merge, in persistent maps; level 0 of the LSM-tree (C0), about 170 bytes a
+- **delta** — the changes since the last merge, in persistent maps; level 0 of the LSM-tree (C0), about 330 bytes a
   change. [architecture](architecture.md#indexes-the-runs-and-the-delta) In the reasoner, $\Delta$ is another thing: the
   facts a group changes, from which semi-naive evaluation derives (round 0 is the group's asserted additions).
   [rules](rules.md#how-the-writer-keeps-it-semi-naive-evaluation)

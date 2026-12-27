@@ -231,7 +231,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
   de la chose du kind retirés au writer, et les liens vers elle suivis, en un seul groupe ; la chose reste dans
   l'historique. [Cesia](cesia.md#supprimer-une-chose)
 - **delta** — les changements depuis le dernier merge, dans des persistent maps (des tables dont les anciennes versions
-  restent valides) ; le niveau 0 du LSM-tree (C0), environ 170 octets par changement.
+  restent valides) ; le niveau 0 du LSM-tree (C0), environ 330 octets par changement.
   [architecture](architecture.md#les-index--les-runs-et-le-delta) Dans le reasoner (la partie qui applique les
   règles), $\Delta$ est autre chose : les faits qu'un groupe change, à partir desquels la semi-naive evaluation dérive
   (le tour 0, ce sont les ajouts affirmés du groupe).

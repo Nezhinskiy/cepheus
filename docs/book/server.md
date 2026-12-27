@@ -135,7 +135,8 @@ name = "stock"
   ok: find give x0 x1 where [x0 invoice/status ?] [x0 invoice/client x2] [x1 invoice/client x2] sort column 1 desc
   limit 20`. 0 to 3,600,000 (an hour); 0: no line. What the line holds, and how to read it: [slow questions and writes](production.md#slow-questions-and-writes).
 - `erase_within`: an erasure ([below](#erasure-and-retention)) is compacted after the first merge that follows it
-  (one that changes brought, not one the bytes of a few long texts did: [limits](limits.md#merges-and-runs)),
+  (one that changes brought, 200,000 of them since the last such merge, a large group or a tier; not one that the bytes
+  of a few long texts brought before that: [limits](limits.md#merges-and-runs)),
   and at the latest at the first tick (every second) once it has waited this many seconds: 0 compacts at the next
   second, at the price of a full merge of the database each time.
 - `idle_close`: a database on the disk that no connection holds and that nobody used for this many seconds is closed,
@@ -344,7 +345,7 @@ group. Each of them then:
 - destroys the vault key of each erased thing that owns files (`DIR/vault`; G24), at once; a server that died before it
   did, or could not reach its vault, does it at its next start. Only a key that existed when the erasure was applied: a
   thing erased in one kind, or written again, may own a file after, whose key stays ([the vault](vault.md#erasing-an-owner));
-- records the erasure (`DIR/erasures`), and compacts it after the first merge that follows, or once it has waited
+- records the erasure (`DIR/erasures`), and compacts it after the first merge that changes bring, or once it has waited
   `erase_within` seconds, or at its next start: the erased facts leave its journal and its runs
   ([erasing](cesia.md#erasing-a-thing-the-right-to-be-forgotten)). A replica compacts its own copy so; a Raft member too, and its
   Raft log starts a new segment, the older ones being cut once every member holds what follows;

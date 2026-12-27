@@ -237,7 +237,7 @@ format of milestone 2; the levels' format holds the same rows): with the whole b
 peak of 79 to 105 MB through the questions of a test load. With format 7 the same base is a run of 54.4 MB
 and the process holds 66 MB after its open with the 1 GiB cache.
 
-Besides the runs: about 170 bytes for each change since the last merge. A merge starts in the background when the
+Besides the runs: about 330 bytes for each change since the last merge. A merge starts in the background when the
 changes pass 200,000; it streams the new run into its file and needs only the cache, a few page buffers and 21 bytes a
 page of the new run: with everything in the cache, the cache holds the runs a merge reads and the
 one it writes, and the replaced ones leave it at the switch; a full merge (`snapshot`) holds the base twice for a
@@ -282,7 +282,8 @@ many small ones; a group whose facts come in thing order (each thing's facts tog
 no sorting by thing. A group whose encoding passes 256 MiB is refused (`Invalid`) before any merge: split a larger load
 into groups below it (9.4 M additions encode to about 94 MB). Several large groups sent at once by several threads are written in frames of their own, each
 within the limit ([limits](limits.md#writes)). A large group sent while a merge runs takes the ordinary path instead of
-waiting for it, and so do the writes behind it. Its
+waiting for it, and so do the writes behind it; one of more than 100,000 operations, or a load of several that pass that
+together, waits for the merge, then takes the faster path. Its
 receipt lists every new thing; read `receipt.things` once into a table rather than calling `thing` for each (a walk of
 the list each time). A load leaves a few runs (at 10 M facts in two groups: the clients' run and the follows' run);
 questions that join across them read both (slower than on one run): after a load,

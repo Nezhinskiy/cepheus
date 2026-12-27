@@ -1602,7 +1602,7 @@ kind, dans chaque groupe jusqu'à celui de l'effacement, quitte :
 - le **vault** : la clé de chaque chose effacée qui possède des fichiers est détruite tout de suite, sur chaque serveur
   qui applique le groupe : ses fichiers sont illisibles partout où leurs octets sont allés ([le vault](vault.md)).
 
-Le compactage a lieu après le premier merge qui suit l'effacement, dans les `erase_within` secondes au plus tard, au
+Le compactage a lieu après le premier merge que des changements amènent après l'effacement (pas les octets de quelques longs textes), dans les `erase_within` secondes au plus tard, au
 démarrage suivant du serveur, ou à `cepheus compact DIR` sur une base qu'aucun serveur ne tient. Comme le `DELETE` et
 le `VACUUM` de PostgreSQL, les octets partent quand les fichiers sont réécrits, pas quand l'effacement reçoit sa
 réponse.

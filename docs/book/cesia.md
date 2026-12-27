@@ -1485,7 +1485,7 @@ to the erasure's, leaves:
 - the **vault**: the key of each erased thing that owns files is destroyed at once, on every server that applies the
   group: its files are unreadable wherever their bytes went ([the vault](vault.md)).
 
-The compaction runs after the first merge that follows the erasure, within `erase_within` seconds at the latest, at
+The compaction runs after the first merge that changes bring after the erasure (not the bytes of a few long texts), within `erase_within` seconds at the latest, at
 the server's next start, or at `cepheus compact DIR` on a database no server holds. As PostgreSQL's `DELETE` and
 `VACUUM`, the bytes leave when the files are written again, not when the erasure is answered.
 

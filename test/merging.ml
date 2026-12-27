@@ -6,7 +6,8 @@
    - its frames: one large group a frame at most, and a replica that applies them holds the same facts;
    - few changes of long texts bring a merge (Engine.compact_bytes), and past their share of the memory the writes
      wait for it (Engine.room), and go on after it;
-   - a merge brought by its texts' bytes alone compacts no erasure (Engine.due_merges), one by its changes does.
+   - a merge brought by its texts' bytes alone compacts no erasure (Engine.due_merges), one by its changes does, and
+     so do several by their bytes once their changes together would have brought one.
    Usage: merging.exe [DIR] *)
 
 open Cepheus
@@ -270,6 +271,13 @@ let () =
   for g = 1 to 6 do ignore (ok (Engine.write l (List.init 100 (fun i -> Resolve.Add (-(i + 1), n, Value.Int ((100 * g) + i)))) 0 "")) done;
   C.check (brought merged) "changes bring a merge";
   C.check (until (fun () -> l.e.erasures = [])) "the erasure is compacted after it";
+  (* the bytes bring every merge, and their changes count together *)
+  ignore (ok (Engine.write l [ Erase (make (), "line") ] 0 ""));
+  let runs = Atomic.get l.e.merged_runs in
+  let i = ref 0 in
+  C.check (until (fun () -> incr i; ignore (ok (Engine.write l [ Add (x, body, long 10_000 !i) ] 0 "")); l.e.erasures = []) && !i > 200 && !i < 1000)
+    "the merges the bytes brought took 500 changes: the erasure is compacted after %d writes" !i;
+  C.check (Atomic.get l.e.merged_runs - runs > 2) "by several merges: %d" (Atomic.get l.e.merged_runs - runs);
   Engine.stop l
 
 let () =

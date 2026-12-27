@@ -88,7 +88,9 @@ type t = {
   mutable erasures : (int * int * string) list;
       (* the erasures not yet compacted, (group, thing, kind), oldest first: the file DIR/erasures holds them *)
   mutable erase_since : int;  (* the clock (ms) when the oldest of them was recorded *)
-  due_merges : int Atomic.t;  (* of [merged_runs], those the texts' bytes alone did not bring *)
+  due_merges : int Atomic.t;  (* of [merged_runs], those the texts' bytes alone did not bring, and of the others each one
+                                 that makes [compact_min] changes since the last counted here *)
+  mutable light : int;  (* the changes the merges since that one took *)
   mutable erase_merges : int;  (* [due_merges] then: the first such merge after them compacts them. (Compacted after a merge
                                   of a few long texts too, every run was written again each few hundred letters typed.) *)
   mutable keys_left : (int * int * string) list;
@@ -734,9 +736,9 @@ let install t (w : Snapshot.written) (v : Store.view) =
 
 (* A merge now of every run and the delta, with nothing in flight (working = published). *)
 (* a merge installed, for cepheus status: its time, its run's bytes *)
-let count_merge ?(due = true) t (w : Snapshot.written) us =
+let count_merge ?(due = true) ?(changes = 0) t (w : Snapshot.written) us =
   Atomic.incr t.merged_runs;
-  if due then Atomic.incr t.due_merges;
+  if due then (t.light <- 0; Atomic.incr t.due_merges) else t.light <- t.light + changes;
   ignore (Atomic.fetch_and_add t.merged_us us);
   ignore (Atomic.fetch_and_add t.merged_bytes w.bytes)
 
@@ -1026,7 +1028,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         let t =
           { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes;
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
-            merged_runs = Atomic.make 0; due_merges = Atomic.make 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
+            merged_runs = Atomic.make 0; due_merges = Atomic.make 0; light = 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
             provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; keys_left = []; on_erase;
             on_compacted; forget; meta_wide = wide || !v.wide }
         in
@@ -1138,7 +1140,8 @@ type merger = {
   mutable logd : int;  (* their changes *)
   from_bytes : int;  (* the delta the merge took (delta_bytes) *)
   from_held : int;  (* what it holds in memory (held) *)
-  due : bool;  (* not brought by its texts' bytes alone (t.due_merges) *)
+  from_changes : int;  (* and its changes *)
+  due : bool;  (* counted in t.due_merges *)
   ready : ready option Atomic.t;
   mutable dom : (unit -> unit) option;  (* its join (Writers.background: a domain, or a thread of the writer's) *)
   mutable took : int;  (* microseconds from its start to its catch-up, once ready *)
@@ -1183,7 +1186,7 @@ let held (v : Store.view) = v.dict.dbytes + (held_bytes * v.delta.dn)
 let start_merge ?(wake = ignore) ?tier t (from : Store.view) =
   let pos = Atomic.get t.at in
   let m =
-    { lm = Mutex.create (); log = []; logn = 0; logc = 0; logb = 0; logd = 0; from_bytes = delta_bytes from; from_held = held from; due = tier <> None || many_changes from; ready = Atomic.make None; dom = None; took = 0; behind = catch_up_cost }
+    { lm = Mutex.create (); log = []; logn = 0; logc = 0; logb = 0; logd = 0; from_bytes = delta_bytes from; from_held = held from; from_changes = from.delta.dn; due = tier <> None || many_changes from || t.light + from.delta.dn > !compact_min; ready = Atomic.make None; dom = None; took = 0; behind = catch_up_cost }
   in
   m.dom <-
     Some
@@ -1701,7 +1704,7 @@ let finish_merge l =
          !on_merge l.e.working v;
          install l.e w v
        with
-       | () -> l.retry <- 0; Atomic.incr merges; count_merge ~due:m.due l.e w m.took
+       | () -> l.retry <- 0; Atomic.incr merges; count_merge ~due:m.due ~changes:m.from_changes l.e w m.took
        | exception Disk.Io msg ->
          prerr_endline ("cepheus: a merge could not be installed: " ^ msg);
          Snapshot.abandon l.e.disk w;
@@ -1775,7 +1778,8 @@ let settle l =
   if l.rollback then (match l.merging with Some _ -> finish_merge l | None -> roll_back l)
 
 (* The erasures recorded are compacted after the first merge that follows them (one that [compact_min] changes, a large
-   group or a tier brought: not the texts' bytes alone), or once they waited [erase_within]
+   group or a tier brought; of those the texts' bytes alone brought, the one by which [compact_min] changes were merged
+   since the last counted: t.due_merges), or once they waited [erase_within]
    seconds (at a tick): with nothing in flight, no change of the rules in the background, nothing waiting for one. A
    failure leaves them recorded, for the next merge or the next open. The writes go on after it, in the journal's old
    segment when the new one could not be made (a full disk); only a journal whose fsync failed takes no more. *)

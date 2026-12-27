@@ -156,7 +156,8 @@ name = "stock"
   invoice/client x2] [x1 invoice/client x2] sort column 1 desc limit 20`. De 0 à 3 600 000 (une heure) ; 0 : aucune ligne. Ce que tient la ligne, et comment
   la lire : [les questions et les écritures lentes](production.md#les-questions-et-les-écritures-lentes).
 - `erase_within` : un effacement ([plus bas](#effacement-et-rétention)) est compacté après le premier merge qui le
-  suit (un merge que des changements ont amené, pas les octets de quelques longs textes :
+  suit (un merge que des changements ont amené, 200 000 depuis le dernier merge de cette sorte, un grand groupe ou un
+  tier ; pas un merge que les octets de quelques longs textes ont amené avant :
   [limites](limits.md#les-merges-et-les-runs)), et au plus tard au premier tick (chaque seconde) une fois qu'il a attendu ce nombre de secondes : 0 compacte à
   la seconde suivante, au prix d'un merge complet de la base à chaque fois.
 - `idle_close` : une base sur le disque qu'aucune connexion ne tient et que personne n'a utilisée depuis ce nombre de
@@ -378,7 +379,7 @@ serveur qui applique le groupe. Chacun d'eux alors :
   serveur mort avant de l'avoir fait, ou qui n'a pas pu atteindre son vault, le fait à son démarrage suivant. Seulement
   une clé qui existait quand l'effacement a été appliqué : une chose effacée dans un seul kind, ou écrite à nouveau,
   peut posséder un fichier ensuite, dont la clé reste ([le vault](vault.md#effacer-un-propriétaire)) ;
-- note l'effacement (`DIR/erasures`), et le compacte après le premier merge qui suit, ou une fois qu'il a attendu
+- note l'effacement (`DIR/erasures`), et le compacte après le premier merge que des changements amènent, ou une fois qu'il a attendu
   `erase_within` secondes, ou à son démarrage suivant : les faits effacés quittent son journal et ses runs
   ([effacer](cesia.md#effacer-une-chose--le-droit-à-loubli)). Un replica compacte ainsi sa propre copie ; un membre Raft aussi, et
   son log Raft commence un nouveau segment, les plus anciens étant coupés dès que chaque membre tient ce qui suit ;

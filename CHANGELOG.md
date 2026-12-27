@@ -60,11 +60,17 @@ For Celestial's knowledge tool:
   answers it too, to a client of 0.1.0. A request whose connection breaks at each try ends `unreachable` after 30 s, tried
   after growing pauses.
 - A group of 20,000 operations or more no longer waits for the merge that runs beside it, nor makes every other write
-  wait: it is written into the delta as any other, in the order it came.
+  wait: it is written into the delta as any other, in the order it came. Past 100,000 changes since that merge started,
+  or its share of the memory, it waits as before: a load of large groups is still merged at once, each in turn.
 - The server's memory stays bounded while long texts are edited: a merge starts once the texts written since the last
-  one hold 64 MiB (a sixteenth of the memory limit when less), the writes wait for a merge that falls four times as far
-  behind, the memory it frees goes back to the system, the recent changes a watch resumes from hold a long text by its
-  hash, and a connection's requests in flight hold 16 MiB at most. An erasure is compacted as often as before.
+  one hold 64 MiB (a sixteenth of the memory limit when less), the writes wait for a merge that falls too far
+  behind (a quarter of a small memory limit), the memory it frees goes back to the system, the recent changes a watch resumes from hold a long text by its
+  hash, and a connection's requests in flight hold 16 MiB at most. An erasure is
+  still compacted after 200,000 changes merged at most, or `erase_within`; the merges that a few long texts bring before
+  that do not compact it.
+- A text of several pages written again once it is in a run was compared from its start again for each of its pages that
+  the cache did not hold: 15 s for 14 MB, and without end where the cache was smaller than the text. Each page is read
+  once.
 - `Migrate(..., from = ...)` is refused at a server below protocol 16, which would lose the converted values; every
   other change of the schema runs again at a server of 0.1.0 (its schema was read with a property it does not know).
 - `LOG` is exact on the powers of its base (`LOG(1000)` and `LOG(125, 5)` are 3), no formula gives `-0`, and `DAYS360` counts
