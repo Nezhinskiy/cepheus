@@ -146,9 +146,10 @@ let compact_min = ref 200_000
    look: then 64 MiB, or a sixteenth of the memory the process may use when that is less. *)
 let compact_bytes = ref 0
 let change_bytes = 170
+let bytes_most = 64 lsl 20
 
 let bytes_min () =
-  if !compact_bytes <= 0 then compact_bytes := max (1 lsl 20) (min (64 lsl 20) (Pages.memory_limit () / 16));
+  if !compact_bytes <= 0 then compact_bytes := max (1 lsl 20) (min bytes_most (Pages.memory_limit () / 16));
   !compact_bytes
 
 (* what a view's delta holds in memory *)
@@ -1170,7 +1171,11 @@ let start_merge ?(wake = ignore) ?tier t (from : Store.view) =
            try
              let t0 = Journal.clock () in
              (* the memory of the last merge's delta, freed since: long texts are malloc's, which keeps what is freed *)
-             if m.from_bytes > trim_min then ignore (Fulltext.malloc_trim ());
+             if m.from_bytes > trim_min then begin
+               (* where memory is short (under a GiB), collected first: 20 to 100 ms a merge, for 50 MB less at the top *)
+               if bytes_min () < bytes_most then Gc.full_major ();
+               ignore (Fulltext.malloc_trim ())
+             end;
              let w = merge_begin ~busy:(journal_busy ()) ?tier t from pos in
              let d = catching_up m { dw = w; dv = w.view; applied = 0; acost = 0 } in
              Histogram.record merge_us (Journal.clock () - t0);
