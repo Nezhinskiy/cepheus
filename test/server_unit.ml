@@ -1401,6 +1401,28 @@ let files () =
   List.iter (fun b -> ignore (Core.input ~arrived:0 sess b 0 (Bytes.length b))) starts;
   check (Hashtbl.length sess.Core.puts = Files.max_puts) "files: %d puts open at once at most" Files.max_puts;
   Core.disconnect sess;
+  (* writes in flight, never answered: the connection reads no more of them past Core.max_flight bytes, and goes on once
+     they are answered *)
+  let waiting = Queue.create () in
+  let hold = Core.connect srv ~flush:(fun () -> ()) ~submit:(fun _ _ _ _ k -> Queue.push k waiting) in
+  ignore (Core.input ~arrived:0 hold hbytes 0 (Bytes.length hbytes));
+  let one i =
+    let b = Buffer.create 64 and fr = Buffer.create 64 in
+    Wire.put_request b (Wire.Write { db = 0; serial = i; floor = 1; by = 0; why = ""; ops = [ Resolve.Add (-1, named "scan/Name", Value.Text (String.make 4_300_000 'x')) ]; expire = [] });
+    Wire.add_frame fr ~id:(200 + i) ~kind:Wire.k_write ~flags:0 b;
+    let x = Buffer.to_bytes fr in
+    Core.input ~arrived:0 hold x 0 (Bytes.length x)
+  in
+  let why = List.init 8 (fun i -> snd (one (i + 1))) in
+  let taken = Queue.length waiting in
+  check (taken = 4 && why = Core.[ Need; Need; Need; Full; Full; Full; Full; Full ]) "writes in flight: %d of 4.3 MB taken, then no more" taken;
+  Queue.iter (fun k -> k (Ok { Engine.group = 9; things = [] })) waiting;
+  Queue.clear waiting;
+  Buffer.clear hold.Core.out;
+  Core.wait_room hold;
+  check (hold.Core.flight = 0 && snd (one 9) = Core.Need) "writes in flight: read again once answered";
+  Queue.iter (fun k -> k (Ok { Engine.group = 9; things = [] })) waiting;
+  Core.disconnect hold;
   (* a token whose right to write goes in the middle of a put: its next piece ends the put, refused *)
   let out = Buffer.create 64 in
   let rec cl = lazy (Core.connect srv ~flush:(fun () -> let cc = Lazy.force cl in Buffer.add_buffer out cc.Core.out; Buffer.clear cc.Core.out) ~submit) in

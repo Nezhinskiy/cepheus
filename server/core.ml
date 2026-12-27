@@ -97,6 +97,8 @@ and conn = {
   scratch : Buffer.t;  (* scratch of the reading thread *)
   wbody : Buffer.t;  (* scratch of the write replies (under om) *)
   mutable inflight : int;  (* writes sent to a writer, not yet answered *)
+  mutable flight : int;  (* and the bytes of their requests *)
+  mutable len : int;  (* the bytes of the request being handled (the reading thread only) *)
   mutable requests : int;
   flush : unit -> unit;  (* sends what [out] holds; may block (the kernel's buffers are full) *)
   submit : db -> Resolve.op list -> int -> string -> ((Engine.receipt, Engine.error) result -> unit) -> unit;
@@ -159,7 +161,7 @@ let connect ?(wake = ignore) ?(close = ignore) ?(gone = fun () -> false) srv ~fl
       let c =
         { srv; cid; token = None; seen = Tokens.empty; seen_reg = Atomic.get srv.reg; opened = []; rights = [||]; kinds = [||]; session = 0; om = Mutex.create (); oc = Condition.create ();
           out = Buffer.create 4096; body = Buffer.create 4096; scratch = Buffer.create 1024; wbody = Buffer.create 256;
-          inflight = 0; requests = 0; flush; submit; pm = Mutex.create (); pushes = Buffer.create 256; watching = []; kept_cells = 0;
+          inflight = 0; flight = 0; len = 0; requests = 0; flush; submit; pm = Mutex.create (); pushes = Buffer.create 256; watching = []; kept_cells = 0;
           closed = false; wake; close; failed = Atomic.make false; gone; puts = Hashtbl.create 2; mark = 0; skip = 0; t0 = 0;
           qring = [||]; qdb = -1; qdom = -1; follower = false; views = Views.create (); feeds = Hashtbl.create 2 }
       in
@@ -903,7 +905,8 @@ let write ?(report = fun r -> Wire.Receipt r) c ~id ~kind d ?(expire = []) ~seri
     let tok = Option.get c.token in
     (* what its slow line would say of it, taken now: none of its operations is kept until its reply *)
     let shape = Timings.write_shape ops in
-    let not_in_flight () = Mutex.protect c.om (fun () -> c.inflight <- c.inflight - 1; Condition.broadcast c.oc) in
+    let len = c.len in
+    let not_in_flight () = Mutex.protect c.om (fun () -> c.inflight <- c.inflight - 1; c.flight <- c.flight - len; Condition.broadcast c.oc) in
     (* the reply of a write, in the thread that ends it (it may be another connection's: a write sent again while
        the first was in flight): its failure ends this connection, never the thread's; out of flight at its end
        whatever happened, so that the connection's end never waits for it in vain *)
@@ -954,7 +957,7 @@ let write ?(report = fun r -> Wire.Receipt r) c ~id ~kind d ?(expire = []) ~seri
     | Some m -> err c ~id ~kind "denied" "%s of %s" m d.name
     | None ->
     (* counted in flight before the table may hand [answer] to a write that ends at once *)
-    Mutex.protect c.om (fun () -> c.inflight <- c.inflight + 1);
+    Mutex.protect c.om (fun () -> c.inflight <- c.inflight + 1; c.flight <- c.flight + len);
     match Sessions.start d.sessions ~sid:c.session ~token:tok.name ~serial ~floor ~published ~now:(c.srv.now ()) ops answer with
     | exception e -> not_in_flight (); raise e
     | Sessions.Refuse (code, m) -> not_in_flight (); err c ~id ~kind code "%s" m
@@ -1904,6 +1907,13 @@ let alone kind = kind <> Wire.k_put && kind <> Wire.k_piece && kind <> Wire.k_rd
    the limit *)
 let room len = if len > Wire.max_frame then Wire.header else 4 + len
 
+(* The bytes of a connection's writes in flight at which it reads no more requests: one request of the longest, so that
+   writes sent without waiting while the writer waits (for its disk, for a merge) never hold the memory of 1,024 of
+   them. *)
+let max_flight = Wire.max_frame
+
+let full c = c.inflight >= c.srv.max_inflight || c.flight >= max_flight
+
 (* Every complete frame of [buf] from [off] to [stop], until the connection has its limit of writes in flight or
    [max_out] of replies not sent: the offset of the first byte not used, and why it stopped. A frame over the limit is
    answered too_large before its body is read, and its body dropped as it comes (so a program of before, which
@@ -1922,7 +1932,7 @@ let input c ~arrived buf off stop =
       c.skip <- c.skip - k;
       if c.skip > 0 then o + k, Need else go (o + k)
     end
-    else if c.inflight >= c.srv.max_inflight then o, Full
+    else if full c then o, Full
     else if Buffer.length c.out > max_out then o, Flush
     else if stop - o < 4 then o, Need
     else
@@ -1946,6 +1956,7 @@ let input c ~arrived buf off stop =
       else
         let id = Wire.u32 buf (o + 4) and kind = Bytes.get_uint8 buf (o + 8) and flags = Bytes.get_uint8 buf (o + 9) in
         c.t0 <- c.mark;
+        c.len <- 4 + len;
         c.mark <- 0;
         match handle c ~id ~kind ~flags (Codec.reader buf (o + Wire.header) (len - 6)) with
         | exception e -> c.t0 <- 0; fail c ~id ~kind e; o + 4 + len, Shut
@@ -1966,7 +1977,7 @@ let answered_at c = if c.mark > 0 then c.mark else Histogram.now_us ()
 
 (* the reading side waits here while the connection has its limit of writes in flight: it stops reading, the kernel's
    buffers fill, and the program's writes wait (back-pressure, design 3.5) *)
-let wait_room c = Mutex.protect c.om (fun () -> while c.inflight >= c.srv.max_inflight do Condition.wait c.oc c.om done)
+let wait_room c = Mutex.protect c.om (fun () -> while full c do Condition.wait c.oc c.om done)
 
 (* every write in flight answered: before a connection's resources go *)
 let drain c = Mutex.protect c.om (fun () -> while c.inflight > 0 do Condition.wait c.oc c.om done)
