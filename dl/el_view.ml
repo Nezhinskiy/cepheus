@@ -26,6 +26,9 @@ let is_output = El_hook.is_output
 
 exception Refused = El_hook.Refused
 
+let w3c = El_hook.w3c
+let loader_property = El_hook.loader_property
+
 type vocab = {
   type_ : int;
   same_as : int;
@@ -67,18 +70,6 @@ type vocab = {
   iri : int;  (* rdf/iri, when the RDF loader's vocabulary is declared, else -1 *)
   loader : (int, unit) Hashtbl.t;  (* the RDF loader's own properties ([loader_property]): they name nothing *)
 }
-
-(* the namespaces of the OWL, RDF and RDFS vocabularies *)
-let w3c = [ "http://www.w3.org/2002/07/owl#"; "http://www.w3.org/1999/02/22-rdf-syntax-ns#"; "http://www.w3.org/2000/01/rdf-schema#" ]
-
-(* a property the RDF loader keeps for itself, by its name: its own vocabulary (rdf/predicate, rdf/kind, ...: a
-   word, no IRI) and the triples of the OWL, RDF and RDFS predicates as loaded (rdf/<their IRI>, with a suffix of
-   their objects' kind), which the owl/ facts say again; the triples of every other predicate (rdf/<its IRI>) are
-   data. rdf/iri is apart: it names a thing when it holds an IRI *)
-let loader_property name =
-  String.starts_with ~prefix:"rdf/" name && name <> "rdf/iri"
-  && (let rest = String.sub name 4 (String.length name - 4) in
-      (not (String.contains rest ':')) || List.exists (fun ns -> String.starts_with ~prefix:ns rest) w3c)
 
 let find_builtin (v : Store.view) builtin s =
   match Store.word v (Value.Text s) with
@@ -132,7 +123,7 @@ and vocab_ (v : Store.view) =
 (* does a fact of property p, value word w, name its thing: a fact outside the owl/ vocabulary, the reasoner's
    outputs and the RDF loader's own properties; rdf/iri when it holds an IRI, not a blank node's label *)
 let names (v : Store.view) (o : vocab) p w =
-  if p = o.iri then (match Store.value v Value.Ttext w with Value.Text s -> not (String.starts_with ~prefix:"_:" s) | _ -> true)
+  if p = o.iri then El_hook.iri_names v w
   else not (Hashtbl.mem o.owl_props p || Array.mem p o.outs || Hashtbl.mem o.loader p)
 
 (* is c a class of the OWL, RDF or RDFS vocabulary (by its rdf/iri): a type of it declares, it asserts nothing *)
@@ -537,14 +528,19 @@ let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl
               let cls =
                 match Hashtbl.find_opt b.tb.nodes c with
                 | Some e -> e
+                | None when c = o.nothing -> El_ast.Nothing
                 | None -> if is_anonymous v o c then raise El_abox.Full else El_ast.Named c
               in
               (* an expression the ontology's saturation does not know, or holds only on left sides (it was not
-                 decomposed): made again with the data's types; a named class it does not know: the data's own *)
-              match El_index.lookup ix cls, cls with
-              | Some k, _ when ix.kind.(k) = El_index.k_named || Bytes.get ix.pos k <> '\000' -> l := k :: !l
-              | None, El_ast.Named c -> unknown_of.(Hashtbl.find idx x) <- c :: unknown_of.(Hashtbl.find idx x)
-              | _ -> raise El_abox.Full);
+                 decomposed): made again with the data's types; a named class it does not know: the data's own. An
+                 intersection is read by its parts, as on an axiom's right side *)
+              List.iter
+                (fun (part : El_ast.cls) ->
+                  match El_index.lookup ix part, part with
+                  | Some k, _ when ix.kind.(k) = El_index.k_named || ix.kind.(k) = El_index.k_bottom || Bytes.get ix.pos k <> '\000' -> l := k :: !l
+                  | None, El_ast.Named c -> unknown_of.(Hashtbl.find idx x) <- c :: unknown_of.(Hashtbl.find idx x)
+                  | _ -> raise El_abox.Full)
+                (El_index.parts cls));
         !l)
       inds
   in
@@ -761,7 +757,7 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
             match realise v o b inds inds with
             | Some ts -> sorted_unique (Array.to_list b.out @ nominal_types o b @ ts)
             | None -> [| (o.thing, o.out_equiv, o.nothing) |]
-            | exception El_abox.Full -> raise (Refused "the reasoner dl/el: the universal property with data is not reasoned yet")
+            | exception El_abox.Full -> raise (Refused "the reasoner dl/el: the data uses the universal property, or an expression as a type, that is not reasoned yet")
         in
         diff ~now:(current v o) ~next
       in

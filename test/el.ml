@@ -114,6 +114,23 @@ let realisation e =
   C.check (not (has v d2 e.d.type_ (Link (c e "HeartDisease")))) "without its site, d2 is no HeartDisease";
   C.check (has v d2 e.d.type_ (Link (c e "Disease"))) "d2 is still a Disease"
 
+(* an individual whose type is an expression that no axiom names: an intersection (its parts are the types), the empty
+   class *)
+let expression_types () =
+  let e = setup () in
+  ignore (ontology e);
+  ignore (ok (define e.db [ Dl.el e.d ]));
+  let o = o e in
+  let r = write e.db [ Add (-1, o.intersection_of, Link (c e "Disease")); Add (-1, o.intersection_of, Link (c e "Inflammation")); Add (-2, o.type_, Link (-1)) ] in
+  (match r with
+   | Error x -> C.fail "an individual of an intersection: %s" (message x)
+   | Ok r ->
+     let v = view e.db and x = thing r (-2) in
+     C.check (has v x e.d.type_ (Link (c e "Disease")) && has v x e.d.type_ (Link (c e "Inflammation"))) "an individual of an intersection is of each of its classes");
+  match write e.db [ Add (-1, o.type_, Link o.nothing) ] with
+  | Error x -> C.fail "an individual of owl:Nothing: %s" (message x)
+  | Ok _ -> C.check (has (view e.db) o.thing e.d.equivalent_class (Link o.nothing)) "an individual of owl:Nothing: inconsistent"
+
 let refusals e =
   let v = view e.db in
   (match write e.db [ Add (c e "Heart", e.d.sub_class_of, Link (c e "Disease")) ] with
@@ -704,6 +721,8 @@ let () =
   rdf_load ();
   section "el: an ontology in Turtle, through Cepheus_rdf";
   rdf_turtle ();
+  section "el: an individual whose type is an expression";
+  expression_types ();
   section "el: the taxonomy on 4 domains, chunks of 3 classes, against 1";
   taxonomy_domains 200;
   let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in

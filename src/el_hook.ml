@@ -99,3 +99,21 @@ let upper (v : Store.view) (rules : Rules.t list) =
   let a = Array.of_list rules in
   let reads = Rules.upper ~out:(is_output v) a in
   List.filter_map (fun (r, o) -> Option.map (fun o -> r, o) o) (List.combine rules (Array.to_list reads))
+
+(* ---- the facts that name a thing: read by the reasoner (El_view.names) and by a view without some things (Without) ---- *)
+
+(* the namespaces of the OWL, RDF and RDFS vocabularies *)
+let w3c = [ "http://www.w3.org/2002/07/owl#"; "http://www.w3.org/1999/02/22-rdf-syntax-ns#"; "http://www.w3.org/2000/01/rdf-schema#" ]
+
+(* a property the RDF loader keeps for itself, by its name: its own vocabulary (rdf/predicate, rdf/kind, ...: a
+   word, no IRI) and the triples of the OWL, RDF and RDFS predicates as loaded (rdf/<their IRI>, with a suffix of
+   their objects' kind), which the owl/ facts say again; the triples of every other predicate (rdf/<its IRI>) are
+   data. rdf/iri is apart: it names a thing when it holds an IRI *)
+let loader_property name =
+  String.starts_with ~prefix:"rdf/" name && name <> "rdf/iri"
+  && (let rest = String.sub name 4 (String.length name - 4) in
+      (not (String.contains rest ':')) || List.exists (fun ns -> String.starts_with ~prefix:ns rest) w3c)
+
+(* does a value of rdf/iri name its thing: an IRI does, a blank node's label does not *)
+let iri_names (v : Store.view) w =
+  match Store.value v Value.Ttext w with Value.Text s -> not (String.starts_with ~prefix:"_:" s) | _ -> true
