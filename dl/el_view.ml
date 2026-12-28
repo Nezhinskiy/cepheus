@@ -204,9 +204,10 @@ type read = {
 (* the expressions one expression may hold, written out *)
 let max_expression = 100_000
 
-(* the ontology of a view: its axioms, and its data ([abox]: every individual's; else only the individuals the
-   axioms name, which are part of the ontology) *)
-let read ?(ask = ignore) ?(abox = true) (v : Store.view) (o : vocab) : read =
+(* an expression that contains itself, or is too long written out, was met (the look for them was off) *)
+exception Endless
+
+let read_ ~careful ?(ask = ignore) ?(abox = true) (v : Store.view) (o : vocab) : read =
   let items = ref [] and srcs = ref [] and n = ref 0 in
   let add ax facts = if !n land 255 = 0 then ask (); items := { El_ast.ax; src = !n } :: !items; srcs := facts :: !srcs; incr n in
   let values e p = let l = ref [] in Store.iter_values v e p (fun w -> l := w :: !l); List.rev !l in
@@ -233,10 +234,8 @@ let read ?(ask = ignore) ?(abox = true) (v : Store.view) (o : vocab) : read =
   let roles = Hashtbl.create 64 and named = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 and nominals = Hashtbl.create 16 in
   (* an object property of the ontology: a property of links, not of the owl/ vocabulary or the reasoner's (an RDF
      load's own link properties count: the middle links of its long chains are) *)
-  let role p =
-    if is_link p && not (Hashtbl.mem o.owl_props p || Array.mem p o.outs) then (Hashtbl.replace roles p (); true)
-    else false
-  in
+  let is_role p = is_link p && not (Hashtbl.mem o.owl_props p || Array.mem p o.outs) in
+  let role p = is_role p && (Hashtbl.replace roles p (); true) in
   let blanks = Hashtbl.create 64 in
   let rdf_expression x =
     o.iri >= 0
@@ -252,11 +251,20 @@ let read ?(ask = ignore) ?(abox = true) (v : Store.view) (o : vocab) : read =
   (* An expression that contains itself, or that is past [max_expression] expressions once written out (one shared by
      several is written in each), is read as an atomic class: written out, the first has no end, and forty that each
      name the next one twice make 2^40. Neither is in OWL 2 DL, whose expressions are finite trees. Found by Tarjan's
-     strongly connected components (1972), each expression looked at once *)
+     strongly connected components (1972), each expression looked at once. An ontology that has one is the exception:
+     the expressions are first written out with no such look, their number and the way down kept ([written], [path]),
+     and the whole is read again with it ([careful]) only when one is met on its own way down, or is too long *)
   let extent = Hashtbl.create 64 and endless = Hashtbl.create 1 and stack = ref [] and on_stack = Hashtbl.create 16 and order = ref 0 in
   let parts_of x =
-    List.concat_map (fun p -> List.filter anonymous (values x p))
-      [ o.intersection_of; o.union_of; o.complement_of; o.some_values_from; o.all_values_from; o.on_class ]
+    (* what [def] writes in it: a restriction's parts only when it restricts a property *)
+    let of_ps ps = List.concat_map (values x) ps in
+    List.filter anonymous
+      (of_ps [ o.intersection_of; o.union_of; o.complement_of ]
+       @
+       if List.exists is_role (values x o.on_property) then
+         of_ps [ o.some_values_from; o.all_values_from ]
+         @ (if values x o.max_qualified_cardinality <> [] then Option.to_list (first x o.on_class) else [])
+       else [])
   in
   let rec visit x =
     let me = !order in
@@ -292,12 +300,24 @@ let read ?(ask = ignore) ?(abox = true) (v : Store.view) (o : vocab) : read =
     if not (Hashtbl.mem extent x) then ignore (visit x);
     Hashtbl.mem endless x
   in
+  let path = ref [] and written = ref 0 in
   (* an expression's class and the defining facts it reads *)
   let rec cls depth facts x : El_ast.cls =
     if x = o.thing then Thing
     else if x = o.nothing then Nothing
-    else if anonymous x && without_end x then begin
+    else if careful && anonymous x && without_end x then begin
       let c = El_ast.Other (Printf.sprintf "without end %d" x) in
+      Hashtbl.replace nodes x c;
+      c
+    end
+    else if (not careful) && anonymous x then begin
+      if !path = [] then written := 0;
+      incr written;
+      if depth >= 64 || !written > max_expression || List.exists (fun y -> (y : int) = x) !path then raise_notrace Endless;
+      let up = !path in
+      path := x :: up;
+      let c = def (depth + 1) facts x in
+      path := up;
       Hashtbl.replace nodes x c;
       c
     end
@@ -450,6 +470,11 @@ let read ?(ask = ignore) ?(abox = true) (v : Store.view) (o : vocab) : read =
   let named_a = Array.of_seq (Hashtbl.to_seq_keys named) in
   let onto = El_ast.make ~classes:named_a ~individuals:(Array.of_seq (Hashtbl.to_seq_keys individuals)) items in
   { onto; facts = Array.of_list (List.rev !srcs); named; classified; roles; nodes; owned; blanks; used; unnamed; nominals }
+
+(* the ontology of a view: its axioms, and its data ([abox]: every individual's; else only the individuals the
+   axioms name, which are part of the ontology) *)
+let read ?ask ?abox v o =
+  match read_ ~careful:false ?ask ?abox v o with r -> r | exception Endless -> read_ ~careful:true ?ask ?abox v o
 
 (* ---- the ontology's saturation, kept between groups ---- *)
 
