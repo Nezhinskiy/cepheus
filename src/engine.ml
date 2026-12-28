@@ -495,6 +495,7 @@ let prepare_apply ?(bulk = true) t (f : frame) gs =
             w.view
           | None -> Resolve.replay v g)
         start fresh
+      |> fun after -> List.iter (fun (g : Group.t) -> El_hook.applied ~v0:start after g.changes) fresh; after
     with
     | after ->
       let body = Buffer.create (if List.length fresh = f.count then f.len else 256) in

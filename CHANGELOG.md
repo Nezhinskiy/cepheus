@@ -52,6 +52,9 @@ For Celestial's knowledge tool:
   connection closes.
 - A rule that makes things the same costs in proportion to the facts, where it cost the square of the things joined
   (10 s for 60,000 things, 1 s now); so does a view that takes a class of same things apart.
+- The EL reasoner sees at once a triple of a cardinality written or removed alone, and the last individual of a class
+  expression that goes; it reads an individual whose type is a cardinality used on the left of an axiom, which it
+  refused. A class expression that contains itself is read as one class, where the write that made it never ended.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin

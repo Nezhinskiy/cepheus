@@ -97,6 +97,8 @@ step 1 env CEPHEUS_TMP="$tmp" $b/history.exe --seeds "${HISTORY_SEEDS:-20}"
 step 1 env CEPHEUS_TMP="$tmp" $b/owl.exe "${OWL_SEEDS:-200}"
 step 1 env CEPHEUS_TMP="$tmp" EL_KILLS="${EL_KILLS:-5}" $b/el.exe "${EL_SEEDS:-2000}"
 step 1 $b/without.exe "${WITHOUT_SEEDS:-200}"
+# the reasoner, the RDF mapping, equality and Unnamed together, against the same told facts reasoned on anew
+step 1 $b/mixed.exe "${MIXED_SEEDS:-300}"
 # the reasoner as a plugin the program carries (src/plugin.ml, plugins/): loaded at its first use only, once; the
 # threats of loading code (none carried, the file in memory sealed, another build, another OCaml); cepheus alone serving
 step 1 env CEPHEUS_TMP="$tmp" $b/dl_plugin.exe

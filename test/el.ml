@@ -402,6 +402,171 @@ let rdf_turtle () =
   C.check (not (List.exists (fun l -> Cepheus_rdf.Rdf_util.find_sub l "hasSelf" <> None || Cepheus_rdf.Rdf_util.find_sub l "Reflexive" <> None) (Cepheus_rdf.owl_report_lines rep)))
     "turtle: hasSelf and ReflexiveProperty are not reported as not reasoned"
 
+(* ---- what changes the ontology without a write of an axiom ----
+   After each group, and in views, the reasoner's facts are those of the same told facts with every rule taken away and
+   defined again. *)
+
+let anew what (v : view) =
+  let rules = List.filter_map (fun (_, (n, t)) -> Result.to_option (Rules.of_text n t)) (Schema.rules v.schema) in
+  let f = fork v in
+  ignore (ok (write f (C.undefine_ops v (List.map (fun (r : rule) -> r.name) rules))));
+  ignore (ok (define f rules));
+  let dl (v : view) =
+    let l = ref [] in
+    for p = 0 to Schema.count v.schema - 1 do
+      match Schema.find v.schema p with
+      | Some d when String.starts_with ~prefix:"dl/" d.name -> Store.iter_prop v p (fun e w -> l := (e, d.name, w) :: !l)
+      | _ -> ()
+    done;
+    List.sort compare !l
+  in
+  let a = dl v and b = dl (view f) in
+  let less x y = List.length (List.filter (fun k -> not (List.mem k y)) x) in
+  C.check (a = b) "%s: %d facts of the reasoner too many, %d missing" what (less a b) (less b a)
+
+let of_turtle text =
+  let db = fork empty in
+  let vo = ok (Cepheus_rdf.setup db) in
+  let d = ok (Dl.setup db) in
+  (match Cepheus_rdf.load_string db vo (Cepheus_rdf.options Cepheus_rdf.Turtle)
+           ("@prefix : <http://example.org/med#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n" ^ text) with
+   | Ok _ -> ()
+   | Error (e, _) -> failwith (Cepheus_rdf.load_error_message e));
+  ignore (ok (Cepheus_rdf.map_owl db vo));
+  ignore (ok (define db (Cepheus_rdf.rules (view db) vo)));
+  ignore (ok (define db [ Dl.el d ]));
+  db, d, fun n -> Option.get (Cepheus_rdf.thing (view db) vo ("http://example.org/med#" ^ n))
+
+let exactly = "[ a owl:Restriction ; owl:onProperty :hasPart ; owl:qualifiedCardinality \"1\"^^xsd:nonNegativeInteger ; owl:onClass :Organ ]"
+
+let cardinality = "rdf/http://www.w3.org/2002/07/owl#qualifiedCardinality ^^http://www.w3.org/2001/XMLSchema#nonNegativeInteger"
+
+(* a triple of a cardinality, as loaded (its owl/ facts do not say it), taken from its blank node alone, then given
+   back: another class, then the same again *)
+let raw_triple () =
+  let db, d, t = of_turtle (Printf.sprintf ":hasPart a owl:ObjectProperty .\n:Organ a owl:Class .\n:Q3 rdfs:subClassOf %s .\n:Q2 owl:equivalentClass %s .\n:i a :Q3 ." exactly exactly) in
+  let is () = has (view db) (t "Q3") d.sub_class_of (Link (t "Q2")) in
+  C.check (is ()) "raw triple: Q3 is a Q2";
+  let[@warning "-8"] node = match values (view db) (t "Q2") d.owl.equivalent_class with Link x :: _ -> x in
+  let raw = Option.get (Schema.by_name (view db).schema cardinality) in
+  let one = List.hd (values (view db) node raw) in
+  let whole = view db in
+  ignore (ok (write db [ Retract (node, raw, one) ]));
+  C.check (not (is ())) "raw triple taken away: Q3 is no Q2 any more";
+  anew "raw triple taken away" (view db);
+  (* the view of before is read again, the saturation kept being the one of after; then the database's *)
+  anew "a view of before" (ok (without whole [ t "i" ]));
+  anew "a view of after" (ok (without (view db) [ t "i" ]));
+  ignore (ok (write db [ Add (node, raw, one) ]));
+  C.check (is ()) "raw triple given back: Q3 is a Q2";
+  anew "raw triple given back" (view db)
+
+(* an expression only the data names, by one individual, which leaves it: its nominal and its property are the
+   ontology's no more (Link's range C, given to [a] by q's reflexive p) *)
+let last_individual () =
+  let db = fork empty in
+  let d = ok (Dl.setup db) in
+  let o = d.owl in
+  let[@warning "-8"] [ nm; p; q ] = ok (declare db [ prop ~many:true "t/n" Ttext; prop ~many:true "t/p" Tlink; prop ~many:true "t/q" Tlink ]) in
+  let r = ok (write db (List.init 7 (fun i -> if i = 6 then Add (-7, o.type_, Link o.thing) else Add (-(i + 1), nm, Text (Printf.sprintf "t%d" i))))) in
+  let t i = thing r (-(i + 1)) in
+  let c = t 0 and x = t 3 and a = t 4 and b = t 5 and e = t 6 in
+  ignore
+    (ok (write db
+           [ Add (t 1, o.property, Link p); Add (t 1, d.reflexive, Bool true); Add (t 1, o.range, Link c); Add (t 2, o.property, Link q);
+             Add (x, o.type_, Link e); Add (e, o.on_property, Link q); Add (e, o.has_value, Link a) ]));
+  ignore (ok (define db [ Dl.el d ]));
+  let whole = view db in
+  C.check (has whole a d.type_ (Link c)) "last individual: a, which x's type names, is a C";
+  let w = ok (without whole [ x ]) in
+  C.check (not (has w a d.type_ (Link c))) "last individual: a view without x keeps nothing that says x was there";
+  anew "last individual: the view without x" w;
+  (* the saturation kept is the view's: the database's next group does not take it for its own *)
+  ignore (ok (write db [ Add (b, q, Link a) ]));
+  C.check (has (view db) b d.type_ (Link c)) "last individual: b, linked to a in the database";
+  anew "last individual: a link after the view" (view db);
+  ignore (ok (write db [ Retract (x, o.type_, Link e) ]));
+  anew "last individual: x leaves the expression" (view db);
+  ignore (ok (write db [ Add (x, o.type_, Link e) ]));
+  anew "last individual: x has it again" (view db)
+
+(* a cardinality as an individual's type, and on an axiom's left side only: refused before, « an expression as a type » *)
+let cardinality_type () =
+  let db, d, t = of_turtle (Printf.sprintf ":hasPart a owl:ObjectProperty .\n:Organ a owl:Class .\n:Whole a owl:Class .\n_:q rdfs:subClassOf :Whole .\n_:q a owl:Restriction ; owl:onProperty :hasPart ; owl:qualifiedCardinality \"1\"^^xsd:nonNegativeInteger ; owl:onClass :Organ .\n:j a :Organ .") in
+  let node = ref 0 in
+  Store.iter_things (view db) d.owl.sub_class_of (t "Whole") (fun x -> node := x);
+  let i = t "j" in
+  (match write db [ Add (i, d.owl.type_, Link !node) ] with
+   | Error e -> C.fail "a cardinality as a type is refused: %s" (message e)
+   | Ok _ ->
+     C.check (has (view db) i d.type_ (Link (t "Whole"))) "a cardinality as a type: j is a Whole";
+     C.check (not (has (view db) i d.type_ (Link !node))) "a cardinality as a type: no blank node is given as a type";
+     anew "a cardinality as a type" (view db);
+     anew "a cardinality as a type, in a view" (ok (without (view db) [ t "hasPart" ])));
+  (* and at the reasoner's definition, over data that has it *)
+  match without (view db) [ t "Organ" ] with
+  | Ok w -> anew "a cardinality as a type, a view without its class" w
+  | Error e -> C.fail "a cardinality as a type: the view is refused: %s" (message e)
+
+(* an expression that contains itself, or shares its parts so that written out it is 2^40 of them: read as one class,
+   where the write that made it never ended *)
+let without_end () =
+  let db = fork empty in
+  let d = ok (Dl.setup db) in
+  let o = d.owl in
+  let nm = List.hd (ok (declare db [ prop ~many:true "t/n" Ttext ])) in
+  ignore (ok (define db [ Dl.el d ]));
+  let r = ok (write db (List.init 4 (fun i -> Add (-(i + 1), nm, Text (Printf.sprintf "c%d" i))))) in
+  let t i = thing r (-(i + 1)) in
+  let y = Link (-1) and z = Link (-2) in
+  (* C0 is below Y, Y = C1 and Z, Z = Y and C2 and Y's other half *)
+  let r1 =
+    ok (write db
+          [ Add (t 0, o.sub_class_of, y); Add (-1, o.intersection_of, Link (t 1)); Add (-1, o.intersection_of, z); Add (-2, o.intersection_of, y);
+            Add (-2, o.union_of, y); Add (-2, o.intersection_of, Link (t 2)); Add (t 1, o.sub_class_of, Link (t 3)) ])
+  in
+  C.check (has (view db) (t 1) d.sub_class_of (Link (t 3))) "an expression that contains itself: the rest is reasoned";
+  anew "an expression that contains itself" (view db);
+  ignore (ok (write db [ Retract (thing r1 (-2), o.intersection_of, Link (thing r1 (-1))); Retract (thing r1 (-2), o.union_of, Link (thing r1 (-1))) ]));
+  C.check (has (view db) (t 0) d.sub_class_of (Link (t 2)) && has (view db) (t 0) d.sub_class_of (Link (t 3))) "the cycle cut: C0 is what its expression says";
+  let chain n =
+    List.concat (List.init n (fun i -> [ Add (-(i + 1), o.intersection_of, Link (if i = n - 1 then t 1 else -(i + 2))); Add (-(i + 1), o.union_of, Link (if i = n - 1 then t 1 else -(i + 2))) ]))
+  in
+  ignore (ok (write db (Add (t 2, o.sub_class_of, Link (-1)) :: chain 40)));
+  anew "expressions that share their parts, 2^40 written out" (view db);
+  let db' = fork (view db) in
+  ignore (ok (write db' (Add (t 3, o.sub_class_of, Link (-1)) :: Add (-1, o.intersection_of, Link (-2)) :: Add (-1, o.intersection_of, Link (t 1)) :: [ Add (-2, o.intersection_of, Link (t 2)) ])));
+  C.check (has (view db') (t 3) d.sub_class_of (Link (t 2))) "an expression in an expression is still read"
+
+(* a group taken whole from another server (a replica, a follower): the saturation kept here is compared with it *)
+let taken_whole () =
+  let mem = Mem_disk.disk (Mem_disk.create ()) in
+  let db = ok (open_on mem "/r") in
+  let vo = ok (Cepheus_rdf.setup db) in
+  let d = ok (Dl.setup db) in
+  (match Cepheus_rdf.load_string db vo (Cepheus_rdf.options Cepheus_rdf.Turtle)
+           (Printf.sprintf "@prefix : <http://example.org/med#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n:Organ a owl:Class .\n:Q2 rdfs:subClassOf %s ." exactly) with
+   | Ok _ -> ()
+   | Error (e, _) -> failwith (Cepheus_rdf.load_error_message e));
+  ignore (ok (Cepheus_rdf.map_owl db vo));
+  ignore (ok (define db [ Dl.el d ]));
+  close db;
+  let e = match Engine.open_ mem "/r" with Ok e -> e | Error e -> failwith (Engine.message e) in
+  let l = Engine.start ~replica:true e in
+  let o = Option.get (El_view.vocab e.working) in
+  ignore (El_view.base ~caps:!El_view.caps ~threads:1 e.working o);
+  C.check (El_view.cached e.working o <> None) "a group taken whole: a saturation is kept";
+  let raw = Option.get (Schema.by_name e.working.schema cardinality) in
+  let changes = ref [] in
+  Store.iter_prop e.working raw (fun x _ -> changes := [ { Group.kind = Retracted; e = x; p = raw; v = List.hd (values e.working x raw) } ]);
+  let b = Buffer.create 64 in
+  Group.encode b { Group.n = e.working.group + 1; time = 0; by = 0; why = ""; first_new = e.working.next_e; count_new = 0; changes = Array.of_list !changes };
+  (match Engine.call l (fun q -> Apply (q, { first = e.working.group + 1; count = 1; body = Buffer.to_bytes b; len = Buffer.length b })) with
+   | Ok _ -> ()
+   | Error m -> failwith (Engine.message m));
+  C.check (!changes <> [] && El_view.cached e.working o = None) "a group taken whole: the saturation of before is not taken for its own";
+  Engine.stop l
+
 (* ---- random ontologies and data, group by group, against a saturation of everything from scratch ---- *)
 
 (* the reference: the whole view read again (axioms and data), saturated together (El_sat with the individuals'
@@ -779,6 +944,12 @@ let () =
   rdf_turtle ();
   section "el: an individual whose type is an expression";
   expression_types ();
+  section "el: what changes the ontology without a write of an axiom";
+  raw_triple ();
+  last_individual ();
+  cardinality_type ();
+  without_end ();
+  taken_whole ();
   section "el: the taxonomy on 4 domains, chunks of 3 classes, against 1";
   taxonomy_domains 200;
   let seeds = try int_of_string Sys.argv.(1) with _ -> 200 in

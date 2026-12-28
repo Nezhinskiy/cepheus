@@ -269,6 +269,9 @@ outside EL is not dropped, and not reasoned with completely:
   the left) is an **atomic class of its own**, one an expression (by its structure): reasoned with *structurally*
   (A ⊑ X ⊔ Y and X ⊔ Y ⊑ B give A ⊑ B), as ELK's tests ask. What EL can say of it is told beside: each member of a
   union is below it, each individual of a one-of is in it.
+- An expression that contains itself, or that holds more than 100,000 expressions once written out (one shared by
+  several counts in each), is one atomic class: OWL 2 DL's expressions are finite trees, and the rest of the ontology is
+  reasoned.
 - Data restrictions are atomic classes too (no reasoning over datatypes), and inverse, functional, symmetric,
   asymmetric and irreflexive properties, keys and negative assertions are left to the OWL 2 RL rules, which may run
   beside (below).

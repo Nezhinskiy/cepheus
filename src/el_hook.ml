@@ -38,10 +38,15 @@ type impl = {
   (* [ask]: called from time to time, it ends the reasoning by raising (Reason.stop) *)
   after : ask:(unit -> unit) -> v0:Store.view -> limit:int -> Store.view -> Group.change array -> Store.view * Group.change array;
   justification : Store.view -> int -> int -> int -> (int * int * int) list;
+  applied : v0:Store.view -> Store.view -> Group.change array -> unit;
+      (* a group applied as another server made it, reasoning included: what the plugin keeps of the views before *)
 }
 
 let impl : impl option Atomic.t = Atomic.make None
 let install i = Atomic.set impl (Some i)
+
+(* told to the plugin if it is loaded: one that is not keeps nothing *)
+let applied ~v0 v changes = match Atomic.get impl with Some i -> i.applied ~v0 v changes | None -> ()
 
 (* the properties the reasoner reads in a view: the owl/ vocabulary's, the object properties the axioms name, and
    an RDF load's own (El_view.inputs); a rule above the reasoner may give none of them. Set by the plugin, beside

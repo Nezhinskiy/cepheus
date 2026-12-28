@@ -290,6 +290,9 @@ vocabulaire), les propriétés transitives et réflexives ; les domaines et les 
   part**, une par expression (par sa structure) : raisonnée *structurellement* (A ⊑ X ⊔ Y et X ⊔ Y ⊑ B donnent
   A ⊑ B), comme le demandent les tests d'ELK. Ce qu'EL peut en dire est dit à côté : chaque membre d'une union est en
   dessous d'elle, chaque individu d'un one-of est dedans.
+- Une expression qui se contient elle-même, ou qui en tient plus de 100 000 une fois écrite en entier (une expression
+  partagée par plusieurs compte dans chacune), est une seule classe atomique : les expressions d'OWL 2 DL sont des arbres
+  finis ; le reste de l'ontologie est raisonné.
 - Les restrictions sur des données sont aussi des classes atomiques (pas de raisonnement sur les types de données), et
   les propriétés inverses, fonctionnelles, symétriques, asymétriques et irréflexives, les clés et les assertions
   négatives sont laissées aux règles d'OWL 2 RL, qui peuvent tourner à côté (plus bas).
