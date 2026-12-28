@@ -122,6 +122,12 @@ sleep 1.5
 CEPHEUS_TOKEN=$kinds timeout 60 cesia run --allow native=cepheus,env,read src/kinds.ce < /dev/null > "$tmp/kinds.out" 2>&1 || { cat "$tmp/kinds.out"; exit 1; }
 printf 'kinds declare secret: denied\nkinds: 50 writes, each read at once: 50\nkinds find: 50\nkinds why: true true\n' | diff - "$tmp/kinds.out" || { echo "cesia kinds: the output differs"; exit 1; }
 
+# the first answer of a watch: never older than a write answered before it was asked, a watch of the question open
+# already or not, by the connection that wrote or another, read here or at the server (the token of rights per kind)
+cp "$root/test/cesia-first.ce" src/first.ce
+CEPHEUS_KINDS=$kinds timeout 120 cesia run --allow native=cepheus,env,read src/first.ce < /dev/null > "$tmp/first.out" 2>&1 || { cat "$tmp/first.out"; exit 1; }
+grep -q '^first: 0 late of 480$' "$tmp/first.out" || { echo "cesia first: a watch began with an answer older than a write already answered"; cat "$tmp/first.out"; exit 1; }
+
 # files: a file kind, Put, Read whole and by ranges, List, Get, Delete, Erase, and a token of another kind
 cp "$root/test/cesia-files.ce" src/files.ce
 other=$($B token add other --database "files=read:person;add:person" --config "$cfg" 2>/dev/null)

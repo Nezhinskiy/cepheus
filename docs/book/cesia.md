@@ -1125,6 +1125,12 @@ Ok({Group: 67, Rows: missing, Added: [], Removed: [{Invoice: 65596, Total: 45.0}
   too: a change then removes a group's old row and adds its new one. A write that takes a group's `Sum` past the 63
   bits of an Int ends that watch with `Find`'s `Err` (`"invalid"`, naming the field), as one that brings a date whose
   `Trunc` starts before the least date; the program's other watches go on.
+- **The first answer is never old.** It holds every write that was answered before the watch was asked, whoever wrote it
+  and on whatever connection, as a `Find` made at that moment would; it is so for the first watch of a question, for one
+  that joins it, and for one asked again after a broken connection. A program may therefore read a person's rights with
+  a `Watch` and act on its first message. On a [replica](server.md#a-replica), it is the replica's newest state: a write
+  the primary answered during the replica's lag may be missing, as for `Find` there. A watch of a past view
+  (`cepheus.At`) gives the answer at that past time, by its nature.
 - **No gap, no repeat.** When the connection breaks or the server restarts, the watch goes on by itself from the group
   of its last message: the server answers that nothing the question reads changed since (and nothing comes), or with
   the answer at its newest group, which the package turns into the change from the rows it holds. The program sees no
@@ -1135,7 +1141,9 @@ Ok({Group: 67, Rows: missing, Added: [], Removed: [{Invoice: 65596, Total: 45.0}
   ends its watches with `"lagging"`, and the package watches again from its last group. The writers never wait for a
   watch.
 - **One watch a question.** Every fiber of the program that watches the same question (the same patterns, constants
-  and `Give`) shares one watch: the server computes its changes once, and the package gives each fiber its copy.
+  and `Give`) shares one watch: the server computes its changes once, and the package gives each fiber its copy. A fiber that joins
+  a watch computed at the server costs one round trip, shared by all that join meanwhile, for its first answer to hold
+  every write answered before; on the server's machine it costs none.
 - **Where it is computed**, as for `Find`: on the server's machine, in the program, from the groups it follows for its
   local reads (it computes each frame's changes while the server forces it, and gives them once it is durable);
   elsewhere at the server, which pushes them. A fork's watches are computed in the fork, at each of its writes.

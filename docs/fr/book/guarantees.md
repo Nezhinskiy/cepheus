@@ -36,7 +36,7 @@ durable à partir duquel elle a été répondue ; `server_sim` les vérifie sur 
 | G18 | aucun groupe confirmé ne laisse une instance d'une contrainte (`Never`) | toujours |
 | G19 | un changement de règle prend effet à un seul groupe | toujours |
 | G20 | `why` renvoie une preuve bien fondée d'un fait de la vue, ou rien pour un non-fait | toujours |
-| G21 | chaque message d'une question vivante (`Watch`) laisse au programme exactement les lignes de `Find` à son groupe, un groupe durable ; ses groupes ne font que croître, sans en sauter un qui a changé les lignes | F1, F2, connexions coupées, programmes lents |
+| G21 | chaque message d'une question vivante (`Watch`) laisse au programme exactement les lignes de `Find` à son groupe, un groupe durable ; ses groupes ne font que croître, sans en sauter un qui a changé les lignes ; le premier contient chaque écriture confirmée avant que le watch soit demandé | F1, F2, connexions coupées, programmes lents |
 | G22 | aucun fait ne cite un chunk (un morceau d'un fichier) ou un nœud (une entrée de l'arbre qui relie les chunks d'un fichier) du vault de fichiers (là où Cepheus garde les octets des fichiers) qui n'est pas sur le disque | F1, F2 |
 | G23 | le vault ne sert aucun octet d'un fichier autre que les octets qui y ont été mis | F3 (tout changement du disque) |
 | G24 | après `Erase`, aucune lecture du vault, ni d'une copie qui a pris ses clés depuis, ne donne un octet des fichiers du propriétaire | toujours |
@@ -823,7 +823,12 @@ un pattern dont les variables sont toutes propres à un `Not` ou à une alternat
 les faits qu'il a le droit de lire.
 
 Un watch avec `Sort` et `Limit` k tient la promesse avec les lignes de `Find` pour les mêmes `Sort` et `Limit` (les k
-premières dans l'ordre et les copies de la k-ième) : voir (4) plus bas.
+premières dans l'ordre et les copies de la k-ième) : voir (5) plus bas.
+
+*Le premier message n'est jamais vieux.* Il contient chaque écriture confirmée avant que le `Watch` soit demandé, quel
+que soit celui qui l'a écrite, sur n'importe quelle connexion : ce que G13 et G15 disent d'une lecture. Sur une replica,
+il contient chaque groupe qu'elle montre à ses lecteurs, pas les écritures que le primary a confirmées pendant son
+retard ; le watch d'une vue passée est au groupe de cette vue.
 
 *Conditions.* La question est une conjunctive query (les patterns et les intervalles de `Find`), avec `Give` ou des
 agrégats. Un programme qui lit plus lentement que n'arrivent les changements reçoit à nouveau la réponse plutôt que
@@ -847,8 +852,16 @@ récents (un anneau qui garde les derniers changements) couvre chaque groupe dep
 de la question (une propriété et ses constantes), sinon par la réponse à son groupe le plus récent, que le package
 transforme en changement à partir de ses lignes : `spec/Watch.tla` vérifie que les lignes sont toujours la réponse à
 leur groupe et ne reviennent jamais en arrière, avec le lagging, les connexions coupées, et un watch arrêté puis
-relancé (1 015 657 états) ; sans le test des patterns touchés, ou sans la borne du ring, TLC trouve un contre-exemple
-(`tools/tlc.sh` vérifie les deux). (4) *Une fenêtre.* Soit W les lignes de `Find` avec `Limit` k à un groupe et L la
+relancé (3 863 212 états) ; sans le test des patterns touchés, ou sans la borne du ring, TLC trouve un contre-exemple
+(`tools/tlc.sh` vérifie chacun). (4) *Le premier message.*
+Le serveur publie un groupe avant de répondre à son écriture, et ne donne son hub à un `Watch` qu'une fois que le hub a
+évalué chaque groupe publié quand le `Watch` est arrivé (`Watch.hub`) : la réponse, faite au groupe du hub, contient donc
+chaque écriture confirmée avant ; un lecteur local attend le groupe visible le plus récent, comme ses lectures (G13).
+Une fiber qui rejoint un watch que son programme a au serveur ne reçoit les lignes tenues qu'après que le serveur a
+répondu à une question posée après son arrivée : les messages quittent un hub dans l'ordre des groupes sur une seule
+connexion, donc chaque changement plus ancien est venu avant cette réponse. `spec/Watch.tla` laisse le hub prendre
+n'importe quel nombre de groupes de retard et le vérifie (`FirstNew`) ; sans l'attente, TLC trouve le contre-exemple.
+(5) *Une fenêtre.* Soit W les lignes de `Find` avec `Limit` k à un groupe et L la
 dernière d'entre elles : une ligne de la réponse est dans W exactement quand elle vient à L ou avant (toutes les lignes
 d'avant la k-ième y sont, et chaque copie de la k-ième), sauf si W est toute la réponse. Après une frame, les lignes de
 la nouvelle réponse à L ou avant sont donc W, moins les lignes retirées à L ou avant, plus les lignes ajoutées à L ou
@@ -867,12 +880,15 @@ la réponse, le lagging ; la moitié des watches de `Give` avec un `Sort` au has
 lignes égales à chaque message à celles de `Find` et d'un oracle, dans l'ordre) ; `test/server_sim.ml` (des watches sur le réseau simulé : des pushes coupés à n'importe quel
 octet, des connexions coupées à n'importe quel message et des watches repris, le hub en retard ou tout de suite, le
 lagging, unwatch avec des pushes en route, des grands groupes, les crashes du serveur : les lignes de chaque message
-sont la réponse naïve à un groupe durable, jamais plus ancienne que la dernière ; la moitié des watches de `Give` avec
+sont la réponse naïve à un groupe durable, jamais plus ancienne que la dernière, et la première jamais plus ancienne qu'une
+écriture confirmée ou une lecture finie avant que le watch soit demandé ; la moitié des watches de `Give` avec
 `Sort` et `Limit`, leurs lignes la réponse naïve triée et coupée) ; `test/server_limits.ml` (un watch
 qui ne lit jamais à côté d'un qui lit : le lecteur reçoit chaque changement dans l'ordre, le silencieux se termine par
-`lagging`) ; les tests du package sur des forks (`cesia/tests/cepheus.test.ce`) ; `test/cesia.sh` (un watch par TLS,
+`lagging`) ; `test/server_guard.ml` (le hub arrêté : un nouveau watch l'attend) ; les tests du package sur des forks (`cesia/tests/cepheus.test.ce`) ; `test/cesia.sh` (un watch par TLS,
 un local, et un qui continue à travers un `kill -9` du serveur pendant que 1 500 lignes s'écrivent : ses groupes ne
-font que croître et il finit avec les 1 500).
+font que croître et il finit avec les 1 500), avec
+`test/cesia-first.ce` (une écriture par une autre connexion, puis un watch : 480 fois, en local et au serveur, la question
+déjà suivie ou non).
 
 ## G22 Les fichiers sont durables avant leurs faits
 

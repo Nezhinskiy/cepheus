@@ -32,7 +32,8 @@ open Cepheus_server
    group of its last message: the server answers Same (nothing changed since) or the answer, which the package turns
    into the change from its rows; the fibers see no gap and no repeat. A fiber whose queue fills (it reads slower than
    the changes come) loses its queue and gets the answer again when it asks: a slow fiber never holds the others,
-   and its memory stays bounded. A watch with Sort gives its rows in its order: the answer's, and the rows of each
+   and its memory stays bounded. A fiber that joins a watch gets the answer held only once it is as new as every write
+   answered before (join). A watch with Sort gives its rows in its order: the answer's, and the rows of each
    change. *)
 
 type message = M_answer of int * Live.row list | M_change of int * Live.row list * Live.row list | M_end of string * string
@@ -45,6 +46,7 @@ type consumer = {
   mutable wake : (unit -> unit) option;
   mutable gone : bool;
   mutable behind : bool;  (* its queue was full: its next message is the answer *)
+  mutable waits : bool;  (* it joined while the watch had no source: the source's first message brings it the answer *)
 }
 
 and shared = {
@@ -57,6 +59,7 @@ and shared = {
   mutable src : source;
   mutable lost : bool;  (* its source ended: a consumer finds it a new one ([find]) *)
   mutable finding : bool;
+  mutable settled : bool;  (* the first message of its source came: the answer held is the source's *)
   mutable ended : (string * string) option;  (* for good: the reason *)
   mutable parts : Wire.push option;  (* a push in several frames, so far *)
   query : Query.t;
@@ -70,7 +73,7 @@ let queue_max = 256
 
 let new_shared ?(extra = []) ?(order = Question.Top.none) ?timeout key query select =
   { key; sm = Mutex.create (); rows = Hashtbl.create 16; group = 0; started = false; consumers = []; src = Nothing; lost = true;
-    finding = false; ended = None; parts = None; query; select; extra; order; timeout }
+    finding = false; settled = false; ended = None; parts = None; query; select; extra; order; timeout }
 
 (* rows in the watch's order, when it has one *)
 let in_order sh (rows : Live.row list) =
@@ -84,7 +87,7 @@ let row_list sh = in_order sh (Hashtbl.fold (fun r n acc -> let rec go k acc = i
 let give sh m =
   List.filter_map
     (fun c ->
-      if c.gone then None
+      if c.gone || c.waits then None
       else begin
         if Queue.length c.q >= queue_max then (Queue.clear c.q; c.behind <- true) else Queue.push m c.q;
         let k = c.wake in
@@ -148,14 +151,36 @@ let deliver sh (m : Live.msg) =
       if resumable e.code && sh.ended = None then sh.lost <- true else if sh.ended = None then sh.ended <- Some (e.code, e.message);
       wake_all sh
   in
+  (* who joined while there was no source: the answer now, its rows in the order the source gave them *)
+  let joined =
+    match m with
+    | Live.Answer _ | Live.Same _ ->
+      sh.settled <- true;
+      let rows = lazy (match m with Live.Answer a -> a.rows | _ -> row_list sh) in
+      List.filter_map
+        (fun c ->
+          if not c.waits then None
+          else begin
+            c.waits <- false;
+            Queue.push (M_answer (sh.group, Lazy.force rows)) c.q;
+            let k = c.wake in
+            c.wake <- None;
+            k
+          end)
+        sh.consumers
+    | Live.Ended _ -> sh.settled <- false; []
+    | Live.Change _ -> []
+  in
   Mutex.unlock sh.sm;
-  List.iter (fun k -> k ()) wakes
+  List.iter (fun k -> k ()) (wakes @ joined)
 
-(* a fiber joins the watch: it gets the answer held, if any *)
+(* A fiber joins the watch. It gets the answer held, which its caller made as new as every write answered before
+   (Binding.watch); without a source that has answered, it waits for the first message of the next one, asked from now
+   on. *)
 let join sh =
-  let c = { sh; q = Queue.create (); wake = None; gone = false; behind = false } in
+  let c = { sh; q = Queue.create (); wake = None; gone = false; behind = false; waits = false } in
   Mutex.protect sh.sm (fun () ->
-      if sh.started then Queue.push (M_answer (sh.group, row_list sh)) c.q;
+      if sh.settled then Queue.push (M_answer (sh.group, row_list sh)) c.q else c.waits <- true;
       sh.consumers <- c :: sh.consumers);
   c
 
@@ -444,7 +469,10 @@ let reconnect t why =
   (* a watch again from the group of its last message *)
   let req_of w =
     match w.watch, w.req with
-    | Some sh, Wire.Watch x -> sh.parts <- None; Wire.Watch { x with from = (if sh.started then sh.group else 0) }
+    | Some sh, Wire.Watch x ->
+      sh.parts <- None;
+      Mutex.protect sh.sm (fun () -> sh.settled <- false);
+      Wire.Watch { x with from = (if sh.started then sh.group else 0) }
     | _ -> w.req
   in
   (* a Revert, a Restore and a View are sent once: a revert sent again would find its own changes and refuse them as

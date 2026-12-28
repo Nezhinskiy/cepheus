@@ -31,7 +31,8 @@
    once, a watch falling behind (lagging: watched again), unwatched while its pushes are in flight; local readers
    watch on their follower, their stream cut by a server's death. At every message a watch gets its rows must be the
    naive evaluator's answer on the model at the message's group, a durable group, never older than its last
-   message's (no gap, no duplicate, nothing shown before it is durable). *)
+   message's (no gap, no duplicate, nothing shown before it is durable); and the first message of each Watch, a new
+   one or one asked again, is linearizable as a read: it holds every group answered before the Watch was asked. *)
 
 open Cepheus
 module Top = Question.Top
@@ -76,6 +77,7 @@ type cwatch = {
   mutable wgroup : int;
   mutable wstarted : bool;
   mutable wparts : Wire.push option;  (* a message in several frames, so far *)
+  mutable wasked : known option;  (* what was known when it was asked, until its first message *)
 }
 
 type pending_req =
@@ -190,6 +192,14 @@ let server w = match w.srv with Some s -> s | None -> raise Over
 
 (* ---- the server's side ---- *)
 
+(* what the syncer gave the hub's thread, one item of it evaluated *)
+let hub_next s (h : Live.hub) =
+  match Queue.take_opt s.hq with
+  | Some (`Frame (tag, gs, v)) -> Live.frame h ~tag gs v
+  | Some (`Large (tag, v)) -> count "watches reset by a large group"; Live.reset h v ~tag
+  | Some (`Durable g) -> Live.durable h g
+  | None -> ()
+
 let start_server w =
   let rec go () =
     if Rng.chance w.r 0.1 then Sim_disk.crash_after w.sim (Rng.int w.r 15);
@@ -205,11 +215,14 @@ let start_server w =
       Sim_disk.crash_after w.sim (-1);
       let follow = Follow.create e { Follow.get = (fun () -> !(w.page)); set = (fun v -> w.page := v) } in
       let srv_ref = ref None in
-      (* the hub, made at the first Watch at the newest frame taken (Watch.hub) *)
+      (* the hub, made at the first Watch at the newest frame taken, then given once it evaluated every group visible
+         (Watch.hub) *)
       let hub () =
         let s = Option.get !srv_ref in
         match s.hub with
-        | Some h -> h
+        | Some h ->
+          while h.view.group < min (Atomic.get s.e.published).group (snd s.last) && not (Queue.is_empty s.hq) do hub_next s h done;
+          h
         | None ->
           let v, tag = s.last in
           let h = Live.create v ~tag ~durable:(Atomic.get s.e.published).group in
@@ -317,18 +330,14 @@ let commit w =
         ks.(i) r)
       res
 
-(* the hub's thread: what the syncer gave it, evaluated at a moment the seed draws (at once, or frames later) *)
+(* the hub's thread: evaluated at a moment the seed draws (at once, or frames later) *)
 let hub_step w =
   let s = server w in
   match s.hub with
   | None -> ()
   | Some h ->
     for _ = 1 to 1 + Rng.int w.r 3 do
-      match Queue.take_opt s.hq with
-      | Some (`Frame (tag, gs, v)) -> Live.frame h ~tag gs v
-      | Some (`Large (tag, v)) -> count "watches reset by a large group"; Live.reset h v ~tag
-      | Some (`Durable g) -> Live.durable h g
-      | None -> ()
+      hub_next s h
     done
 
 (* the transport's pusher: the pushes of every connection into its output *)
@@ -528,7 +537,7 @@ let check_watch w what ?(order = Top.none) rows g q sel =
     fail w "%s at group %d: %d rows, the naive evaluator %d" what g (List.length rows) (List.length (expected w g q sel))
   else count (what ^ "es checked")
 
-let send_watch (cl : client) sc cw =
+let send_watch w (cl : client) sc cw =
   let from = if cw.wstarted then cw.wgroup else 0 in
   cw.wparts <- None;
   let id = cl.next_id in
@@ -537,6 +546,7 @@ let send_watch (cl : client) sc cw =
   Wire.put_request body (Wire.Watch { db = 0; query = cw.wq; select = cw.wsel; from; wextra = []; worder = cw.word; wtimeout = 0 });
   Wire.add_frame sc.to_server ~id ~kind:Wire.k_watch ~flags:0 body;
   Hashtbl.replace sc.outstanding id (P_watch cw);
+  cw.wasked <- Some (known w);
   cw.wid <- Some id
 
 let on_watch w (cl : client) sc id flags body cw =
@@ -546,7 +556,7 @@ let on_watch w (cl : client) sc id flags body cw =
     Hashtbl.remove sc.outstanding id;
     cw.wid <- None;
     match Wire.get_reply Wire.k_watch flags r with
-    | Wire.Err { code = "lagging"; _ } -> count "watches lagging"; send_watch cl sc cw
+    | Wire.Err { code = "lagging"; _ } -> count "watches lagging"; send_watch w cl sc cw
     | Wire.Err e ->
       denied_ok w cl "a watch" e.code (allowed_read cl.kind);
       if e.code <> "denied" && e.code <> "invalid" then fail w "a watch failed: %s %s" e.code e.message;
@@ -561,6 +571,8 @@ let on_watch w (cl : client) sc id flags body cw =
       cw.wparts <- None;
       if not (allowed_read cl.kind) then fail w "client %s watched without the right" (token_of cl.kind);
       let rows, g = watch_message w "a watch" ~order:cw.word cw.wrows cw.wgroup cw.wstarted m in
+      Option.iter (fun k -> linearizable w "a watch's first message" k g; count "first messages checked") cw.wasked;
+      cw.wasked <- None;
       cw.wrows <- rows;
       cw.wgroup <- g;
       cw.wstarted <- true;
@@ -589,7 +601,7 @@ let on_reply w (cl : client) sc id kind flags body =
       let l = List.sort compare (Hashtbl.fold (fun s ops acc -> (s, ops) :: acc) cl.unanswered []) in
       List.iter (fun (s, ops) -> count "writes sent again"; send_write cl sc s ops) l;
       (* the watches again, each from the group of its last message *)
-      List.iter (fun cw -> if cw.wstarted then count "watches resumed"; send_watch cl sc cw) cl.watches
+      List.iter (fun cw -> if cw.wstarted then count "watches resumed"; send_watch w cl sc cw) cl.watches
     | P_hello, Wire.Err e -> fail w "Hello refused: %s %s" e.code e.message
     | P_get (thing, min_group, k), Wire.Facts f ->
       if not (allowed_read cl.kind) then fail w "client %s read without the right" (token_of cl.kind);
@@ -803,6 +815,7 @@ let local_subscribe w r (lw : lwatch) =
     match Follower.hub fol with
     | None -> ()
     | Some h -> (
+      let asked = ref (Some (known w)) in
       let emit (m : Live.msg) =
         (match m with
          | Live.Ended _ -> lw.lsub <- None
@@ -815,6 +828,8 @@ let local_subscribe w r (lw : lwatch) =
              | Ended _ -> assert false
            in
            let rows, g = watch_message w "a local watch" ~order:lw.lord lw.lrows lw.lgroup lw.lstarted p in
+           Option.iter (fun k -> linearizable w "a local watch's first message" k g; count "local first messages checked") !asked;
+           asked := None;
            lw.lrows <- rows;
            lw.lgroup <- g;
            lw.lstarted <- true;
@@ -946,10 +961,10 @@ let client_step w (cl : client) =
             in
             (* Sort and Limit half of the time on a Give *)
             let word = match sel with Wire.Give g when Rng.bool w.r -> C.random_order w.r (if Array.length g = 0 then q.vars else Array.length g) | _ -> Top.none in
-            let cw = { wq = q; wsel = sel; word; wid = None; wrows = []; wgroup = 0; wstarted = false; wparts = None } in
+            let cw = { wq = q; wsel = sel; word; wid = None; wrows = []; wgroup = 0; wstarted = false; wparts = None; wasked = None } in
             cl.watches <- cl.watches @ [ cw ];
             count "watches";
-            send_watch cl sc cw))
+            send_watch w cl sc cw))
       | _ -> send cl sc (Wire.Ping "x") (P_other "ping")
     end
 
@@ -1034,13 +1049,13 @@ let run seed steps =
        with Sim_disk.Crash -> count "crash points"; ignore (restart w ~power:(Rng.chance w.r 0.3))
      done;
      (* the end: everything delivered, every write answered *)
-     for _ = 1 to 200 do
+     for k = 1 to 200 do
        try
          Array.iter (fun cl -> client_step w cl; Option.iter (deliver_to_server w) cl.conn) w.clients;
          prepare w;
          commit w;
-         hub_step w;
-         hub_step w;
+         (* the hub late too, but at the very end: watches are asked while it has groups to evaluate *)
+         if k > 150 || Rng.chance w.r 0.3 then (hub_step w; hub_step w);
          push_step w;
          Array.iter (fun cl -> Option.iter (deliver_to_client w cl) cl.conn) w.clients;
          Array.iter (fun r -> reader_send w r; reader_apply w r; reader_read w r) w.readers;

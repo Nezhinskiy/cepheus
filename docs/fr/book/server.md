@@ -727,7 +727,8 @@ change = 1 | group | cols | added: count | rows | removed: count | rows
 same   = 2 | group                                                 nothing the question reads changed since from
 ```
 
-- Le premier push est la réponse au groupe durable le plus récent, ou `same` (« le même ») quand `from` est donné, que
+- Le premier push est la réponse au groupe durable le plus récent, jamais plus ancienne qu'une écriture confirmée avant
+  l'envoi du Watch (le serveur attend que le hub ait évalué chaque groupe publié), ou `same` (« le même ») quand `from` est donné, que
   le ring des changements récents du serveur (un anneau qui garde les changements de son dernier million de faits, les
   plus anciens remplacés par les nouveaux) couvre chaque groupe après lui, et qu'aucun d'eux ne touche les patterns de
   la question (une propriété et ses constantes). Ensuite un `change` pour chaque groupe durable qui change les lignes,
@@ -767,7 +768,8 @@ same   = 2 | group                                                 nothing the q
   ([limites](limits.md#le-serveur)).
 - Ce qu'est un changement, et comment il se calcule : [Cepheus depuis Cesia](cesia.md#watch--les-questions-vivantes) ;
   la règle de reprise est vérifiée par model checking dans `spec/Watch.tla` (pas de trou, pas de répétition, les lignes
-  jamais plus anciennes que le dernier message : 1 015 657 états ; sans le test des patterns touchés ou sans la borne
+  jamais plus anciennes que le dernier message : 3 863 212 états (et le premier message jamais
+  plus ancien qu'une écriture confirmée avant) ; sans l'attente du hub, sans le test des patterns touchés ou sans la borne
   du ring, TLC trouve un contre-exemple).
 
 ### Erreurs

@@ -1217,6 +1217,13 @@ Ok({Group: 67, Rows: missing, Added: [], Removed: [{Invoice: 65596, Total: 45.0}
   la nouvelle. Une écriture qui fait passer la `Sum` d'un groupe au-delà des 63 bits d'un Int finit ce watch avec
   l'`Err` de `Find` (`"invalid"`, qui nomme le champ), comme une qui apporte une date dont le `Trunc` commence avant la
   plus petite date ; les autres watches du programme continuent.
+- **La première réponse n'est jamais vieille.** Elle contient chaque écriture confirmée avant que le watch soit demandé,
+  quel que soit celui qui l'a écrite et sur n'importe quelle connexion, comme un `Find` fait à ce moment ; c'est vrai du
+  premier watch d'une question, de celui qui le rejoint, et de celui redemandé après une connexion coupée. Un programme
+  peut donc lire les droits d'une personne par un `Watch` et agir dès son premier message. Sur une
+  [replica](server.md#une-replica), c'est l'état le plus récent de la replica : une écriture confirmée par le primary
+  pendant son retard peut manquer, comme pour un `Find` fait là. Le watch d'une vue passée (`cepheus.At`) donne, par
+  nature, la réponse à ce moment passé.
 - **Pas de trou, pas de répétition.** Quand la connexion casse ou que le serveur redémarre, le watch reprend de
   lui-même au groupe de son dernier message : le serveur répond que rien de ce que lit la question n'a changé depuis
   (et rien ne vient), ou par la réponse à son groupe le plus récent, que le package transforme en changement à partir
@@ -1228,7 +1235,9 @@ Ok({Group: 67, Rows: missing, Added: [], Removed: [{Invoice: 65596, Total: 45.0}
   package relance le watch depuis son dernier groupe. Les écritures n'attendent jamais un watch.
 - **Un seul watch par question.** Toutes les fibers du programme qui suivent la même question (les mêmes patterns,
   constantes et `Give`) partagent un seul watch : le serveur calcule ses changements une fois, et le package donne à
-  chaque fiber sa copie.
+  chaque fiber sa copie. Une fiber qui rejoint un watch calculé au serveur coûte un aller-retour, partagé par toutes
+  celles qui le rejoignent en même temps, pour que sa première réponse contienne chaque écriture confirmée avant ; sur
+  la machine du serveur, elle n'en coûte aucun.
 - **Où c'est calculé**, comme pour `Find` : sur la machine du serveur, dans le programme, à partir des groupes qu'il
   suit pour ses lectures locales (il calcule les changements de chaque frame pendant que le serveur la force sur le
   disque, et les donne une fois qu'elle est durable) ; ailleurs au serveur, qui les pousse. Les watches d'un fork se

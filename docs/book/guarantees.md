@@ -30,7 +30,7 @@ it was answered from; `server_sim` checks them over a simulated network with the
 | G18 | no confirmed group leaves an instance of a constraint (`Never`) | always |
 | G19 | a rule change takes effect at one group | always |
 | G20 | `why` returns a well-founded proof of a fact of the view, or nothing for a non-fact | always |
-| G21 | every message of a live question (`Watch`) leaves the program with exactly `Find`'s rows at its group, a durable one; its groups only grow, none skipped that changed the rows | F1, F2, broken connections, slow programs |
+| G21 | every message of a live question (`Watch`) leaves the program with exactly `Find`'s rows at its group, a durable one; its groups only grow, none skipped that changed the rows; the first holds every write answered before the watch was asked | F1, F2, broken connections, slow programs |
 | G22 | no fact cites a chunk or node of the vault that is not on the disk | F1, F2 |
 | G23 | the vault serves no byte of a file but the bytes that were put | F3 (any change of the disk) |
 | G24 | after `Erase`, no read of the vault, or of a copy that took its keys since, gives a byte of the owner's files | always |
@@ -700,7 +700,11 @@ items reach, before and after the frame) are answered again before and after, an
 oracle over the facts it may read.
 
 A watch with `Sort` and `Limit` k keeps the promise with `Find`'s rows for the same `Sort` and `Limit` (the first k
-in the order and the copies of the k-th): see (4) below.
+in the order and the copies of the k-th): see (5) below.
+
+*The first message is never old.* It holds every write acknowledged before the `Watch` was asked, whoever wrote it, on
+whatever connection: what G13 and G15 say of a read. On a replica it holds every group the replica shows its readers,
+not the writes the primary acknowledged during its lag; a watch of a past view is at that view's group.
 
 *Conditions.* The question is a conjunctive query (`Find`'s patterns and ranges), with `Give` or aggregates. A program
 that reads slower than the changes come gets the answer again rather than every change (it then holds `Find`'s rows at
@@ -719,8 +723,15 @@ connection or a `lagging` end the package watches again `from` the group of its 
 `same` only when its ring of recent changes covers every group since and none touches the question's patterns
 (a property and its constants), else the answer at its newest group, which the package turns into the change from its
 rows: `spec/Watch.tla` checks that the rows are always the answer at their group and never go back, with lagging,
-broken connections, and a watch stopped and started again (1,015,657 states); without the touch test, or without the
-ring's bound, TLC finds a counterexample (`tools/tlc.sh` checks both). (4) *A window.* Let W be `Find`'s rows with
+broken connections, and a watch stopped and started again (3,863,212 states); without the touch test, or without the
+ring's bound, TLC finds a counterexample (`tools/tlc.sh` checks each). (4) *The first message.* The server
+publishes a group before it answers its write, and gives a `Watch` its hub only once the hub evaluated every group
+published when the `Watch` came (`Watch.hub`), so the answer, made at the hub's group, holds every write answered
+before; a local reader waits for the newest visible group, as its reads do (G13). A fiber that joins a watch its
+program has at the server gets the rows held only after the server answered a question asked after it joined: messages
+leave a hub in group order on one connection, so every older change came before that answer. `spec/Watch.tla` lets the
+hub fall any number of groups behind and checks it (`FirstNew`); without the wait, TLC finds the counterexample.
+(5) *A window.* Let W be `Find`'s rows with
 `Limit` k at a group and L the last of them: a row of the answer is in W exactly when it comes at or before L (all
 rows before the k-th are, and every copy of the k-th), unless W is the whole answer. After a frame, the rows of the
 new answer at or before L are therefore W, less the removed rows at or before L, plus the added ones at or before L
@@ -738,11 +749,14 @@ equal to the naive evaluator's answer at its group; resume by `same` or the answ
 in the order); `test/server_sim.ml`
 (watches over the simulated network: pushes cut at any byte, connections broken at any message and watches resumed,
 the hub late or at once, lagging, unwatch with pushes in flight, large groups, the server's crashes: every message's
-rows are the naive answer at a durable group, never older than the last; half the watches of `Give` with `Sort` and
+rows are the naive answer at a durable group, never older than the last, and the first never older than a write answered
+or a read finished before the watch was asked; half the watches of `Give` with `Sort` and
 `Limit`, their rows the naive answer sorted and cut); `test/server_limits.ml` (a watch that never
-reads beside one that reads: the reader gets every change in order, the silent one ends `lagging`); the package's
+reads beside one that reads: the reader gets every change in order, the silent one ends `lagging`); `test/server_guard.ml` (the hub stopped: a new watch waits for it); the package's
 tests on forks (`cesia/tests/cepheus.test.ce`); `test/cesia.sh` (a watch over TLS, a local one, and one that goes on
-through a `kill -9` of the server while 1,500 rows are written: its groups only grow and it ends with the 1,500).
+through a `kill -9` of the server while 1,500 rows are written: its groups only grow and it ends with the 1,500), with
+`test/cesia-first.ce` (a write by another connection, then a watch: 480 times, local and at the server, the question
+already watched or not).
 
 ## G22 Files are durable before their facts
 

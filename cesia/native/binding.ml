@@ -332,12 +332,18 @@ type db = {
   src : source;
   mutable resolved : resolved option array;  (* by kind *)
   mutable vocab : Cepheus_rdf_base.Rdf_kinds.vocab option;  (* RDF's, once set up in this database (Predicate, Thing) *)
+  turn : turn;
 }
+
+(* the turns of [caught_up]: the last begun, the last ended and whether the server answered it, the fibers that wait *)
+and turn = { mutable begun : int; mutable ended : int; mutable ok : bool; mutable parked : (unit -> unit) list }
+
+let new_turn () = { begun = 0; ended = 0; ok = true; parked = [] }
 
 (* closed ones are None: their numbers are never given again *)
 let dbs : db table = table ()
 
-let new_handle src = C.Handle ("cepheus.database", add dbs { src; resolved = [||]; vocab = None })
+let new_handle src = C.Handle ("cepheus.database", add dbs { src; resolved = [||]; vocab = None; turn = new_turn () })
 
 (* a fork's watches: each of its writes is a frame, durable at once (a fork has no disk) *)
 let fork_hub = function
@@ -1722,6 +1728,53 @@ let stop_source d (sh : Conn.shared) =
   | Remote -> (match d.src with Server s -> Conn.unwatch s.conn sh | Fork _ -> ())
   | Nothing -> ()
 
+(* The pushes of the server's watches that this program holds are taken up to the state visible now: false when the
+   server could not say so. The server's answer to a Watch comes after every change of its hub at an older group, on
+   the same connection, and holds every write answered before (Watch.hub); so one is asked whose cost is constant (a
+   thing that holds nothing, under a property that [q] reads), and its answer awaited. The fibers that ask meanwhile
+   share the next turn: the one in flight may have been read by the server before what they know of. *)
+let caught_up ctx d (q : Query.t) =
+  match q.where with
+  | [] -> false
+  | { p; _ } :: _ ->
+    let t = d.turn in
+    let want = t.begun + 1 in
+    let turn () =
+      t.begun <- want;
+      let ok = ref false in
+      Fun.protect
+        ~finally:(fun () ->
+          t.ok <- !ok;
+          t.ended <- want;
+          let l = t.parked in
+          t.parked <- [];
+          List.iter (fun k -> k ()) l)
+        (fun () ->
+          let sh = Conn.new_shared "" { Query.vars = 1; where = [ { e = Thing 1; p; v = Var 0 } ]; ranges = [] } (Wire.Give [||]) in
+          let c = Conn.join sh in
+          Fun.protect
+            ~finally:(fun () -> if Conn.leave c then stop_source d sh)
+            (fun () -> match Conn.next (park ctx) (find_source d) c with Conn.M_end _ -> () | _ -> ok := true))
+    in
+    while t.ended < want do
+      if t.begun = t.ended then turn () else park ctx (fun resume -> t.parked <- resume :: t.parked)
+    done;
+    t.ok
+
+(* The answer the program holds for a watch made as new as every write answered before now, for who joins it: here,
+   from the frames the local reader holds; at the server, once its pushes are taken; else the watch is asked again. *)
+let renewed ctx d (sh : Conn.shared) =
+  let again () =
+    (match d.src, Mutex.protect sh.sm (fun () -> let s = sh.src in sh.src <- Nothing; sh.settled <- false; sh.lost <- true; s) with
+     | _, Local (hub, sub) -> Live.unsubscribe hub sub
+     | Server s, Remote -> Conn.unwatch s.conn sh
+     | _ -> ())
+  in
+  match d.src, Mutex.protect sh.sm (fun () -> sh.src) with
+  | Fork _, _ | _, Nothing -> ()
+  | Server s, Local (hub, _) -> (match Client.local_hub s.conn.cl s.cdb with Some h when h == hub -> () | _ -> again ())
+  | Server _, Remote -> if not (caught_up ctx d sh.query) && Mutex.protect sh.sm (fun () -> sh.ended = None && sh.src = Remote) then again ()
+
 let message ctx qn = function
   | Conn.M_answer (g, rows) ->
     C.pay ctx (List.length rows);
@@ -1746,6 +1799,8 @@ let watch ctx a =
     Wire.put_select b qn.select;
     if qn.extra <> [] || qn.order <> Question.Top.none then Wire.put_order b ~extra:qn.extra qn.order;
     let key = string_of_int (match a.(0) with C.Handle (_, i) -> i | _ -> -1) ^ ":" ^ Buffer.contents b in
+    (match Hashtbl.find_opt shared key with Some sh when sh.ended = None -> renewed ctx d sh | _ -> ());
+    (* looked for again: the last fiber that watched it may have left meanwhile *)
     let sh =
       match Hashtbl.find_opt shared key with
       | Some sh when sh.ended = None -> sh
@@ -1866,7 +1921,7 @@ let fork ctx a =
         | None -> refuse "invalid" "a fork starts from Empty, another fork, or a database read on the server's machine; this one is read at the server")
     in
     let ks = Array.map (item_of ctx name) (list_of ctx name a.(1)) in
-    let d = { src = Fork { fv = from; fhub = None; kept = History.kept_from from.group; fro = false; fview = false }; resolved = [||]; vocab = None } in
+    let d = { src = Fork { fv = from; fhub = None; kept = History.kept_from from.group; fro = false; fview = false }; resolved = [||]; vocab = None; turn = new_turn () } in
     declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
     C.ok ctx (C.Handle ("cepheus.database", add dbs d))
   with Refused (code, m) -> failure ctx code m
@@ -2038,7 +2093,7 @@ let groups ctx a =
   with Refused (code, m) -> failure ctx code m
 
 (* a new handle on the same source, its kinds resolved as its database's *)
-let view_handle d src = C.Handle ("cepheus.database", add dbs { src; resolved = Array.copy d.resolved; vocab = d.vocab })
+let view_handle d src = C.Handle ("cepheus.database", add dbs { src; resolved = Array.copy d.resolved; vocab = d.vocab; turn = new_turn () })
 
 (* At(db, group): the database as it was after the group, read only *)
 let at ctx a =

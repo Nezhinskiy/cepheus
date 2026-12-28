@@ -2,6 +2,13 @@
 
 ## 0.2.0 (not released)
 
+Fixed:
+
+- The first answer of a `Watch` could miss a write already answered, for about the time of an fsync: when another watch
+  of the database was open at the server, or when the program already watched the same question. A program that read a
+  person's rights from it could act on rights just taken away. It now holds every write answered before it was asked,
+  whoever wrote it. Both the server and the plugin change; nothing changes in the files, the protocol or a program.
+
 For a server of many databases, one a tenant of an app (Centauri's `APP_TENANT_DATABASES=own`):
 
 - A token's rights on every database of a name prefix: `cepheus token add app --database 't-*=write'`.
