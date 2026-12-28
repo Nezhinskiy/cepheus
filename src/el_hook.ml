@@ -35,7 +35,8 @@ exception Refused of string
 (* what the plugin gives the core *)
 type impl = {
   tbox_change : Store.view -> Group.change array -> bool;  (* a group's changes touch the ontology's axioms *)
-  after : v0:Store.view -> limit:int -> Store.view -> Group.change array -> Store.view * Group.change array;
+  (* [ask]: called from time to time, it ends the reasoning by raising (Reason.stop) *)
+  after : ask:(unit -> unit) -> v0:Store.view -> limit:int -> Store.view -> Group.change array -> Store.view * Group.change array;
   justification : Store.view -> int -> int -> int -> (int * int * int) list;
 }
 

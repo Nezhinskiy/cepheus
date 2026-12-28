@@ -81,7 +81,7 @@ listen = "0.0.0.0:7400"            # TCP for programs, always TLS: needs [tls]
 domains = 4                        # the I/O domains, 1 to 64; default min(4, cores / 2)
 max_connections = 512              # connections open at once (local readers' included), 1 to 65536; default 512
 idle_timeout = 600                 # seconds without a whole request before a connection is closed; 0: never; default 600
-question_timeout = 30              # seconds a question may take (a Find, a watch's first answer); 0: no limit; default 30
+question_timeout = 30              # seconds a question may take (a Find, a watch's first answer, a view's opening); 0: no limit; default 30
 
 [tls]                              # made by `cepheus cluster init` (the CA and srv1) and `cepheus cluster cert`
 ca = "/etc/cepheus/ca.pem"         # the cluster's CA: the certificates it signed are trusted
@@ -137,7 +137,7 @@ name = "stock"
   nouvelles tentatives permis), comme il le fait pour les écritures (G14). Le `idle_session_timeout` de PostgreSQL est
   désactivé par défaut et son `authentication_timeout` est d'une minute ; le `timeout` de Redis est désactivé par
   défaut.
-- `question_timeout` : une question (un Find, la première réponse d'un Watch) finit avec l'erreur `timeout` une fois
+- `question_timeout` : une question (un Find, la première réponse d'un Watch, l'ouverture d'une vue ou une écriture dans une vue) finit avec l'erreur `timeout` une fois
   qu'elle a tourné ce nombre de secondes, son message nommant le temps ; le travail s'arrête là (il est regardé tous
   les 1 024 candidats de chacun de ses domains, une lecture de l'horloge monotone, celle qu'un changement de l'heure ne
   fait pas bouger, ce qui coûte moins de 1 % à une question, mesuré). Un programme peut donner à une question un temps
@@ -785,7 +785,7 @@ Chaque réponse est une valeur ou une erreur `{code, message}`. Les codes du mot
 | `stopping` | le serveur s'arrête | se reconnecter : la bibliothèque le fait |
 | `too_many_connections` | une nouvelle connexion sur le Unix socket alors que le serveur tient `max_connections` connexions (id de requête 0 ; sur TCP la connexion est fermée sans un mot) | se connecter plus tard, ou relever la limite |
 | `idle` | aucune requête entière pendant `idle_timeout` secondes, ou aucun Hello dans les 10 s qui suivent la connexion (id de requête 0, puis le serveur ferme la connexion) | envoyer `Ping` entre-temps, ou se reconnecter : le client Cesia le fait |
-| `timeout` | une question (un Find, la première réponse d'un Watch) a dépassé son temps : le `question_timeout` du serveur, ou le temps plus court que son programme lui a donné ; les frames déjà envoyées d'un Find en flux finissent par elle ([limites](limits.md#les-questions)) | poser une question plus étroite, ou demander des pages ; donner un `timeout` plus long (un token admin au-delà de celui du serveur) |
+| `timeout` | une question (un Find, la première réponse d'un Watch, l'ouverture d'une vue ou une écriture dans une vue) a dépassé son temps : le `question_timeout` du serveur, ou le temps plus court que son programme lui a donné ; les frames déjà envoyées d'un Find en flux finissent par elle ([limites](limits.md#les-questions)) | poser une question plus étroite, ou demander des pages ; donner un `timeout` plus long (un token admin au-delà de celui du serveur) |
 | `refused` | une écriture renvoyée après qu'une écriture plus tardive de sa session a été appliquée, et dont la première erreur s'est perdue quand le serveur a redémarré (si c'est le même serveur qui l'a refusée, son erreur est redonnée à la place) | elle n'a pas été appliquée : décider à nouveau |
 | `missing` | Load d'une chose qui n'a pas de fichier de ce kind ; un chunk (un morceau d'un fichier) que le vault ne tient pas | |
 | `erased` | Load, ou Put, d'un propriétaire dont la clé a été effacée | |
@@ -817,6 +817,10 @@ read-only »).
   d'une vue, ce sont ses changements défaits, ou les écritures de son fork ; ce que laissent les vues passées fermées est
   libéré avant que la suivante soit faite, dès que 65 536 changements ont été défaits, pour que des vues demandées l'une
   après l'autre ne s'accumulent pas en mémoire.
+- **Bornée en temps.** L'ouverture d'une vue, et une écriture dans une vue (ses règles tournent alors), prennent au plus
+  le temps d'une question (`question_timeout`) : au-delà, elles finissent en `timeout` et rien n'en est gardé ; la vue où
+  l'on écrivait reste comme elle était. Elles s'arrêtent aussi quand leur connexion se ferme. Le chargement d'un document
+  RDF dans une vue a ce temps pour chaque groupe.
 - **Les droits.** Une vue se lit avec les droits du token sur sa base ; les faits d'une vue passée d'un kind que le token
   ne peut pas lire ne sont pas donnés, comme pour la base maintenant.
 

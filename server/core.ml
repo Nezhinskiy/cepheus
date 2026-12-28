@@ -740,6 +740,16 @@ let question_stop c asked_ms = Query.stop ~gone:c.gone (question_seconds c asked
 let timed_out c ~id ~kind seconds = Atomic.incr c.srv.timed_out; err c ~id ~kind "timeout" "%s" (Query.timeout_message seconds)
 let cancelled c = Atomic.incr c.srv.cancelled
 
+(* The work of a view (its opening, a write in it) takes a question's time at most (question_timeout), and ends once
+   its connection is gone: it writes nothing, so a token that only reads may ask it, and it is held as a question is.
+   [f ask]: [ask] called from time to time by the work, which it ends by raising *)
+let in_time c ~id ~kind f =
+  let stop = question_stop c 0 in
+  match f (fun () -> Query.check stop) with
+  | () -> ()
+  | exception Query.Timeout s -> timed_out c ~id ~kind s
+  | exception Query.Cancelled -> cancelled c
+
 let token_name c = match c.token with Some t -> t.name | None -> "none"
 
 (* a request's start: the end of the question just before it among the frames read together, else the clock *)
@@ -1156,7 +1166,7 @@ let hold c ~id ~kind d ~past ~from ~size v =
 (* operations resolved in a Suppose view at once, the database untouched: its new state's receipt; its watches see it.
    Their room taken first: View_full past History.cap changes in the view or past the server's Views.budget. Raises
    Pages.Unreadable *)
-let view_resolve c h ~by ~why ops : (Engine.receipt, Engine.error) result =
+let view_resolve c h ~ask ~by ~why ops : (Engine.receipt, Engine.error) result =
   let n = List.length ops in
   let size = Mutex.protect h.hm (fun () -> h.hsize) in
   if size + n > !History.cap then
@@ -1164,7 +1174,7 @@ let view_resolve c h ~by ~why ops : (Engine.receipt, Engine.error) result =
   if not (take c.srv n) then raise (View_full (full_message ()));
   match Mutex.protect h.hm (fun () ->
       let v = h.hv in
-      match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
+      match Resolve.resolve ~stop:(Reason.asked ask) v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by ~why ops with
       | Ok (v', g, temps) ->
         (* its derived changes counted too, once known *)
         let real = Array.length g.changes in
@@ -1190,7 +1200,8 @@ let view_write c ~id ~kind d h ~by ~why ops =
       match match c.rights.(d.index) with Some (Tokens.Kinds _ as r) -> unaddable c d.index v r ops | _ -> None with
       | Some m -> err c ~id ~kind "denied" "%s of %s" m d.name
       | None -> (
-        match view_resolve c h ~by ~why ops with
+        in_time c ~id ~kind @@ fun ask ->
+        match view_resolve c h ~ask ~by ~why ops with
         | Ok r -> reply c ~id ~kind (Wire.Receipt r)
         | Error e -> let code, m = Wire.code_of_error e in err c ~id ~kind code "%s" m
         | exception View_full m -> err c ~id ~kind "too_large" "%s" m
@@ -1207,6 +1218,7 @@ let left_out : Without.error -> string * string = function
    rights per kind is refused when a fact to take away is of a kind it may not read (as Revert and Restore: it would
    learn from what is gone what those facts gave), before anything is computed *)
 let view_open ?held c ~id ~kind d ~at ~ops ~rules ~without ~outside =
+  in_time c ~id ~kind @@ fun ask ->
   match at with
   | Some _ when without <> [] -> err c ~id ~kind "invalid" "a past view is read-only: a view without things is made of the database now"
   | Some n -> (
@@ -1219,7 +1231,7 @@ let view_open ?held c ~id ~kind d ~at ~ops ~rules ~without ~outside =
       else
         Fun.protect ~finally:(fun () -> give c.srv (room - !used)) (fun () ->
             walked c ~id ~kind (fun () ->
-                match History.at_sized ~within:room src n with
+                match History.at_sized ~ask ~within:room src n with
                 | Ok (v, undone) -> used := undone; hold c ~id ~kind d ~past:true ~from:v.group ~size:undone v
                 | Error e -> history_err c ~id ~kind d e)))
   | None -> (
@@ -1236,7 +1248,7 @@ let view_open ?held c ~id ~kind d ~at ~ops ~rules ~without ~outside =
       let gone =
         if List.compare_length_with without Without.max_things > 0 then Error ("too_large", Without.too_many_things (List.length without))
         else
-          match Without.plan ~cap:!History.cap ~outside ~may:(reads_of c d v) v without with
+          match Without.plan ~ask ~cap:!History.cap ~outside ~may:(reads_of c d v) v without with
           | exception Pages.Unreadable m -> Error ("damaged", m)
           | p -> Result.map_error left_out p
       in
@@ -1247,7 +1259,7 @@ let view_open ?held c ~id ~kind d ~at ~ops ~rules ~without ~outside =
         let size = ref base in
         let resolve v ops =
           if ops = [] then Ok v
-          else match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by:0 ~why:"suppose" ops with
+          else match Resolve.resolve ~stop:(Reason.asked ask) v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by:0 ~why:"suppose" ops with
             | Ok (v', g, _) -> size := !size + Array.length g.changes; Ok v'
             | Error e -> Error e
         in
@@ -1260,17 +1272,18 @@ let view_open ?held c ~id ~kind d ~at ~ops ~rules ~without ~outside =
           match match c.rights.(d.index) with Some (Tokens.Kinds _ as r) when ops <> [] -> unaddable c d.index v r ops | _ -> None with
           | Some m -> give c.srv want; err c ~id ~kind "denied" "%s of %s" m d.name
           | None -> (
-            let made =
+            let made () =
               match Without.apply gone ~time:(Disk.real.now ()) with
               | Error e -> Error (left_out e)
               | Ok (v, n) ->
                 size := base + n;
                 Result.map_error (fun e -> Wire.code_of_error (Engine.of_resolve e)) (Result.bind (resolve v defs) (fun v -> resolve v ops))
             in
-            match made with
+            match made () with
             | Ok v -> give c.srv (want - !size); hold c ~id ~kind d ~past:false ~from ~size:!size v
             | Error (code, m) -> give c.srv want; err c ~id ~kind code "%s" m
-            | exception Pages.Unreadable m -> give c.srv want; err c ~id ~kind "damaged" "%s" m)))))
+            | exception Pages.Unreadable m -> give c.srv want; err c ~id ~kind "damaged" "%s" m
+            | exception ((Query.Timeout _ | Query.Cancelled) as e) -> give c.srv want; raise e)))))
 
 let unview c ~id ~kind vid =
   match Views.remove c.views vid with

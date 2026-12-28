@@ -131,6 +131,8 @@ type worker = {
   pending : int Atomic.t;
   stop : string option Atomic.t;
   caps : caps;
+  ask : unit -> unit;  (* called from time to time, by several domains at once: it ends the saturation by raising *)
+  raised : exn option Atomic.t;  (* what it raised *)
   t0 : float;
 }
 
@@ -357,6 +359,7 @@ let init w (x : ctx) =
 let check w =
   if w.count land 0xfff = 0 then begin
     if Atomic.get w.stop <> None then raise Exit;
+    (match w.ask () with () -> () | exception e -> Atomic.set w.raised (Some e); Atomic.set w.stop (Some "asked"); raise Exit);
     let total = w.count in
     if total > w.caps.max_conclusions then (Atomic.set w.stop (Some (Printf.sprintf "more than %d conclusions" w.caps.max_conclusions)); raise Exit);
     if Unix.gettimeofday () -. w.t0 > w.caps.max_seconds then (Atomic.set w.stop (Some (Printf.sprintf "more than %g s" w.caps.max_seconds)); raise Exit)
@@ -402,15 +405,15 @@ let run_worker w =
 (* [seeds]: the contexts worked on first (the others when a conclusion reaches them): by default every class, ⊤ and
    individual; [`Roots] every context, the fillers too, so that a realisation over the result (El_abox) finds each
    filler saturated *)
-let saturate ?(threads = 1) ?(caps = no_caps) ?(seeds : [ `Roots | `These of int array ] option) (ix : El_index.t) =
+let saturate ?(threads = 1) ?(caps = no_caps) ?(ask = ignore) ?(seeds : [ `Roots | `These of int array ] option) (ix : El_index.t) =
   let t0 = Unix.gettimeofday () in
   if ix.nr > 0xffff then raise (Stopped (Printf.sprintf "%d properties: at most 65535" ix.nr));
   let need = roots ix in
   let ctxs = Array.make ix.n None in
   Bytes.iteri (fun c b -> if b <> '\000' then ctxs.(c) <- Some (new_ctx c)) need;
   let t = { ix; ctxs; conclusions = 0; seconds = 0.; domains = threads; everywhere = Hashtbl.create 8; every_m = Mutex.create () } in
-  let global = Atomic.make [] and pending = Atomic.make 0 and stop = Atomic.make None in
-  let mk () = { t; stack = dyn (); here = new_ctx (-1); count = 0; global; pending; stop; caps; t0 } in
+  let global = Atomic.make [] and pending = Atomic.make 0 and stop = Atomic.make None and raised = Atomic.make None in
+  let mk () = { t; stack = dyn (); here = new_ctx (-1); count = 0; global; pending; stop; caps; ask; raised; t0 } in
   let w0 = mk () in
   (* the seeds: every class, ⊤ and individual (or those asked for) *)
   let seed c = match ctxs.(c) with Some x -> activate w0 x | None -> () in
@@ -431,6 +434,7 @@ let saturate ?(threads = 1) ?(caps = no_caps) ?(seeds : [ `Roots | `These of int
   end;
   t.conclusions <- Array.fold_left (fun n w -> n + w.count) 0 ws;
   t.seconds <- Unix.gettimeofday () -. t0;
+  Option.iter raise (Atomic.get raised);
   (match Atomic.get stop with Some m -> raise (Stopped m) | None -> ());
   t
 

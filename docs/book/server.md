@@ -70,7 +70,7 @@ listen = "0.0.0.0:7400"            # TCP for programs, always TLS: needs [tls]
 domains = 4                        # the I/O domains, 1 to 64; default min(4, cores / 2)
 max_connections = 512              # connections open at once (local readers' included), 1 to 65536; default 512
 idle_timeout = 600                 # seconds without a whole request before a connection is closed; 0: never; default 600
-question_timeout = 30              # seconds a question may take (a Find, a watch's first answer); 0: no limit; default 30
+question_timeout = 30              # seconds a question may take (a Find, a watch's first answer, a view's opening); 0: no limit; default 30
 
 [tls]                              # made by `cepheus cluster init` (the CA and srv1) and `cepheus cluster cert`
 ca = "/etc/cepheus/ca.pem"         # the cluster's CA: the certificates it signed are trusted
@@ -118,7 +118,7 @@ name = "stock"
   client (the Cesia package's engine) sends a read (Open, Get, Find, Ping, status) again on a new connection after a
   broken one, within its retry budget, as it does for writes (G14). PostgreSQL's `idle_session_timeout` is off by default and its
   `authentication_timeout` is one minute; Redis's `timeout` is off by default.
-- `question_timeout`: a question (a Find, the first answer of a Watch) ends with the error `timeout` once it has run
+- `question_timeout`: a question (a Find, the first answer of a Watch, a view's opening or a write in one) ends with the error `timeout` once it has run
   this many seconds, its message naming the time; the work stops there (it is looked at every 1,024 candidates of
   each of its domains, a read of the monotonic clock, which costs a question under 1 % measured). A program may give a
   question a shorter time (`timeout` in Cesia: protocol 6); a longer one counts only from an
@@ -716,7 +716,7 @@ Every reply is a value or an error `{code, message}`. The engine's codes: `confl
 | `stopping` | the server is stopping | connect again: the library does |
 | `too_many_connections` | a new connection over the Unix socket while the server holds `max_connections` (request id 0; over TCP the connection is closed without a word) | connect later, or raise the limit |
 | `idle` | no whole request for `idle_timeout` seconds, or no Hello within 10 s of the connection (request id 0, then the server closes the connection) | send `Ping` meanwhile, or connect again: the Cesia client does |
-| `timeout` | a question (a Find, a Watch's first answer) ran past its time: the server's `question_timeout`, or the shorter one its program gave it; a streamed Find's frames sent before end with it ([limits](limits.md#questions)) | ask a narrower question, or pages; give a longer `timeout` (an admin token past the server's) |
+| `timeout` | a question (a Find, a Watch's first answer, a view's opening or a write in one) ran past its time: the server's `question_timeout`, or the shorter one its program gave it; a streamed Find's frames sent before end with it ([limits](limits.md#questions)) | ask a narrower question, or pages; give a longer `timeout` (an admin token past the server's) |
 | `refused` | a write sent again after a later write of its session was applied, whose first error was lost when the server started again (its error, when the same server refused it, is given again instead) | it was not applied: decide again |
 | `missing` | Load of a thing that has no file of the kind; a chunk the vault does not hold | |
 | `erased` | Load, or Put, of an owner whose key was erased | |
@@ -746,6 +746,9 @@ and `Write` for a fork (a past view is read only: `invalid`, "a past view is rea
   unused for 600 s is closed by the server's ticker, and all close with their connection. A view's memory is its
   changes undone, or its fork's writes; what closed past views leave is freed before the next one is made, once 65,536
   changes were undone, so that views asked one after the other don't pile up in memory.
+- **Bounded in time.** Opening a view, and a write in one (its rules run then), take the time of a question at most
+  (`question_timeout`): past it they end `timeout`, and nothing of them is kept; a view that is written stays as it was.
+  They stop too when their connection closes. A load of an RDF document into a view has that time for each group.
 - **Rights.** A view is read with the token's rights on its database; a past view's facts of a kind the token may
   not read are not given, as for the database now.
 

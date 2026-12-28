@@ -634,7 +634,7 @@ donné entre parenthèses. Là où le nom de Cepheus diffère du nom habituel, l
 - **question** — la query (la requête) de Cepheus : des patterns sur des variables.
   [concepts](concepts.md#les-questions)
 - **question timeout** — le temps qu'une question peut prendre avant de finir avec le code `timeout` : le
-  `question_timeout` du serveur (30 s par défaut), ou le `timeout` plus court d'un programme.
+  `question_timeout` du serveur (30 s par défaut), ou le `timeout` plus court d'un programme ; l'ouverture d'une vue l'a aussi.
   [serveur](server.md#clustertoml)
 - **radix sort** (least significant digit first) — un tri qui trie selon le chiffre le plus bas, puis le suivant,
   chaque passe étant un counting sort stable, pour que l'ordre des chiffres plus bas soit gardé :

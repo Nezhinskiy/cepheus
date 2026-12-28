@@ -1484,7 +1484,7 @@ let step ch b (bv : Store.view) (batches : (Group.t list * Store.view) list) =
           g.changes)
       gs;
     let w = fact_states dv (Array.concat (List.map (fun (g : Group.t) -> g.changes) gs)) in
-    match Resolve.catch_up ~limit:b.limit ~stop:ch.stop bv dv gs with
+    match Resolve.catch_up ~limit:b.limit ~stop:(Reason.cancelled_by ch.stop) bv dv gs with
     | Error e -> raise (Interfered (of_resolve e))
     | Ok (bv', cs) ->
       track b.diff b.run w (fact_states bv' cs);
@@ -1530,8 +1530,8 @@ let change_run ~wake t ch (w0 : Store.view) =
      let apart = Reason.apart ~min:(if Store.provisionals w0.runs >= max_provisional then max_int else !change_run_min) in
      let reason ~v0 v changes words =
        limit := !Reason.budget_base + (!Reason.budget_per * Array.length changes) + (!Reason.change_per * Store.facts v0);
-       if ch.creq.recheck then Reason.recheck ~limit:!limit ~stop:ch.stop v
-       else Reason.run ~limit:!limit ~stop:ch.stop ~apart ~v0 v changes words
+       if ch.creq.recheck then Reason.recheck ~limit:!limit ~stop:(Reason.cancelled_by ch.stop) v
+       else Reason.run ~limit:!limit ~stop:(Reason.cancelled_by ch.stop) ~apart ~v0 v changes words
      in
      match Resolve.resolve (Store.fork w0) ~n:(w0.group + 1) ~time:0 ~by ~why ~reason ops with
      | Error e -> ended (of_resolve e)

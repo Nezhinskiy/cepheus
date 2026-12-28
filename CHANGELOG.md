@@ -48,6 +48,10 @@ For Celestial's knowledge tool:
   the written value stays, and the rules give none there.
 - `Suppose` on a view of `Suppose` or `At`, at a server as on a fork. A fork refuses what a server refuses on a view,
   with the same error: `Declare`, `Unnamed`, `Locale`, `FormulaSteps`, `Groups`, `History`, `At`, `Revert`, `Restore`, `Fork`.
+- Opening a view, and a write in one, take a question's time at most (`question_timeout`), and stop when their
+  connection closes.
+- A rule that makes things the same costs in proportion to the facts, where it cost the square of the things joined
+  (10 s for 60,000 things, 1 s now); so does a view that takes a class of same things apart.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin

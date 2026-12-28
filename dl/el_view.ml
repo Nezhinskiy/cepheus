@@ -177,9 +177,9 @@ type read = {
 
 (* the ontology of a view: its axioms, and its data ([abox]: every individual's; else only the individuals the
    axioms name, which are part of the ontology) *)
-let read ?(abox = true) (v : Store.view) (o : vocab) : read =
+let read ?(ask = ignore) ?(abox = true) (v : Store.view) (o : vocab) : read =
   let items = ref [] and srcs = ref [] and n = ref 0 in
-  let add ax facts = items := { El_ast.ax; src = !n } :: !items; srcs := facts :: !srcs; incr n in
+  let add ax facts = if !n land 255 = 0 then ask (); items := { El_ast.ax; src = !n } :: !items; srcs := facts :: !srcs; incr n in
   let values e p = let l = ref [] in Store.iter_values v e p (fun w -> l := w :: !l); List.rev !l in
   let first e p = match values e p with w :: _ -> Some w | [] -> None in
   let is_link p = match Schema.find v.schema p with Some d -> d.typ = Value.Tlink | None -> false in
@@ -419,14 +419,14 @@ let sorted_unique (l : (int * int * int) list) =
 let trace = Sys.getenv_opt "EL_TRACE" <> None
 let ms t0 = (Unix.gettimeofday () -. t0) *. 1000.
 
-let make_base ~caps ~threads (v : Store.view) (o : vocab) =
+let make_base ?ask ~caps ~threads (v : Store.view) (o : vocab) =
   let t0 = Unix.gettimeofday () in
-  let tb = read ~abox:false v o in
+  let tb = read ?ask ~abox:false v o in
   let t1 = Unix.gettimeofday () in
   let ix = El_index.build tb.onto in
-  let sat = try El_sat.saturate ~threads ~caps ~seeds:`Roots ix with El_sat.Stopped m -> raise (Too_big m) in
+  let sat = try El_sat.saturate ?ask ~threads ~caps ~seeds:`Roots ix with El_sat.Stopped m -> raise (Too_big m) in
   let t2 = Unix.gettimeofday () in
-  let tax = El_tax.build ~threads sat in
+  let tax = El_tax.build ?ask ~threads sat in
   (* the ontology's facts, made in (thing, property, value) order: the classes by their thing, for each its three
      properties in the order of their ids, each property's values sorted (no sort of the whole) *)
   let named c = Hashtbl.mem tb.classified c in
@@ -498,7 +498,7 @@ let renamings ~(v0 : Store.view) (v : Store.view) (o : vocab) (changes : Group.c
 
 (* the kept saturation, if the view's ontology is the one it was made of: by identity (the runs and the stamps of the
    ontology's properties, the same things named), else by the axioms read again *)
-let cached (v : Store.view) (o : vocab) =
+let cached ?ask (v : Store.view) (o : vocab) =
   match Atomic.get cache with
   | Some b when b.key = Schema.rules_key v.schema ->
     let unnamed = El_hook.unnamed v in
@@ -506,7 +506,7 @@ let cached (v : Store.view) (o : vocab) =
        && Store.IM.fold (fun x () same -> same && match Hashtbl.find_opt b.tb.owned x with None -> true | Some own -> own = owns v o ~unnamed x) (Atomic.get renamed) true
     then Some b
     else begin
-      let tb = read ~abox:false v o in
+      let tb = read ?ask ~abox:false v o in
       if Array.map (fun (i : El_ast.item) -> i.ax) tb.onto.items = Array.map (fun (i : El_ast.item) -> i.ax) b.tb.onto.items
          && Hashtbl.length tb.classified = Hashtbl.length b.tb.classified then begin
         b.tb <- tb;
@@ -518,10 +518,10 @@ let cached (v : Store.view) (o : vocab) =
     end
   | _ -> None
 
-let base ~caps ~threads v o =
-  match cached v o with
+let base ?ask ~caps ~threads v o =
+  match cached ?ask v o with
   | Some b -> b
-  | None -> let b = make_base ~caps ~threads v o in Atomic.set cache (Some b); b
+  | None -> let b = make_base ?ask ~caps ~threads v o in Atomic.set cache (Some b); b
 
 (* ---- the data's realisation ---- *)
 
@@ -538,14 +538,17 @@ let all_individuals (v : Store.view) (o : vocab) (b : base) =
 
 (* the region of a group: the individuals it touched, those that reach them by the ontology's properties, and then
    everything these reach (the realisation of the first two may change; the rest is read) *)
-let region (v : Store.view) (o : vocab) (b : base) (touched : int list) =
+let region ~ask (v : Store.view) (o : vocab) (b : base) (touched : int list) =
   let changed = Hashtbl.create 64 and q = Queue.create () in
+  let steps = ref 0 in
+  let step () = incr steps; if !steps land 255 = 0 then ask () in
   let visit x = if not (Hashtbl.mem changed x || Hashtbl.mem b.tb.nominals x) then (Hashtbl.replace changed x (); Queue.add x q) in
   (* equal individuals (owl/SameAs, both ways) are one: each reaches what the other does *)
   let same x f = Store.iter_values v x o.same_as f; Store.iter_things v o.same_as x f in
   List.iter visit touched;
   while not (Queue.is_empty q) do
     let y = Queue.pop q in
+    step ();
     Hashtbl.iter (fun p () -> Store.iter_things v p y (fun x -> visit x)) b.tb.roles;
     same y visit
   done;
@@ -554,13 +557,14 @@ let region (v : Store.view) (o : vocab) (b : base) (touched : int list) =
   let go y = if not (Hashtbl.mem reach y || Hashtbl.mem b.tb.nominals y) then (Hashtbl.replace reach y (); Queue.add y q) in
   while not (Queue.is_empty q) do
     let x = Queue.pop q in
+    step ();
     Hashtbl.iter (fun p () -> Store.iter_values v x p go) b.tb.roles;
     same x go
   done;
   changed, reach
 
 (* the realisation of [reach] (a region closed under links): the named types of each individual of [out] *)
-let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl.t) (out : (int, unit) Hashtbl.t) =
+let realise ~ask (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl.t) (out : (int, unit) Hashtbl.t) =
   let ix = b.ix in
   let inds = Array.of_seq (Hashtbl.to_seq_keys reach) in
   Array.sort compare inds;
@@ -569,9 +573,11 @@ let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl
   let unknown = Array.make (Array.length inds) [] in
   let unknown_of = unknown in
   let declaration = declarations v o in
+  let look i = if i land 255 = 0 then ask () in
   let types =
-    Array.map
-      (fun x ->
+    Array.mapi
+      (fun i x ->
+        look i;
         let l = ref [] in
         Store.iter_values v x o.type_ (fun c ->
             if c <> o.thing && not (declaration c) then
@@ -595,8 +601,9 @@ let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl
       inds
   in
   let links =
-    Array.map
-      (fun x ->
+    Array.mapi
+      (fun i x ->
+        look i;
         let l = ref [] in
         Hashtbl.iter
           (fun p () ->
@@ -616,6 +623,7 @@ let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl
   let types =
     Array.mapi
       (fun i x ->
+        look i;
         let l = ref types.(i) in
         Hashtbl.iter
           (fun p () ->
@@ -653,10 +661,11 @@ let realise (v : Store.view) (o : vocab) (b : base) (reach : (int, unit) Hashtbl
     unknown.(r) <- unknown0.(i) @ unknown.(r);
     links.(r) <- List.map (fun (p, t) -> if t >= 0 then (p, find t) else (p, t)) links0.(i) @ links.(r)
   done;
-  let cs = El_abox.saturate b.sat { types; links } in
+  let cs = El_abox.saturate ~ask b.sat { types; links } in
   let res = ref [] in
   Array.iteri
     (fun i x ->
+      look i;
       let i = find i in
       if cs.(i).bot then bad := true
       else if Hashtbl.mem out x then begin
@@ -741,7 +750,7 @@ let of_nothing (v : Store.view) (o : vocab) =
 let inconsistent_in (v : Store.view) (o : vocab) = o.out_equiv >= 0 && Store.mem v o.thing o.out_equiv o.nothing
 
 (* the outputs after a group: the view with them, and the changes with theirs appended *)
-let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change array) =
+let after ~ask ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change array) =
   let on0 = Schema.has_rules v0.schema && enabled v0 and on = Schema.has_rules v.schema && enabled v in
   if (not on0) && not on then v, changes
   else
@@ -772,7 +781,7 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
         if not on then `Off
         else if rules_changed || on0 <> on || (not (there v0)) || tbox_change o changes || renamings <> [] || El_hook.unnamed v0 <> El_hook.unnamed v || inconsistent_in v o || of_nothing v o then `All
         else
-          match cached v o with
+          match cached ~ask v o with
           | None ->
             (* no saturation kept (a new process, another database): made once, the data's part then as a group's *)
             `Some
@@ -810,12 +819,12 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
         v, Array.append changes out
       in
       let everything () =
-        let b = match make_base ~caps ~threads v o with b -> Atomic.set cache (Some b); b | exception Too_big m -> raise (Refused (Printf.sprintf "the reasoner dl/el stopped: %s" m)) in
+        let b = match make_base ~ask ~caps ~threads v o with b -> Atomic.set cache (Some b); b | exception Too_big m -> raise (Refused (Printf.sprintf "the reasoner dl/el stopped: %s" m)) in
         let next =
           if b.tax.inconsistent then [| (o.thing, o.out_equiv, o.nothing) |]
           else
             let inds = all_individuals v o b in
-            match realise v o b inds inds with
+            match realise ~ask v o b inds inds with
             | Some ts -> sorted_unique (Array.to_list b.out @ nominal_types o b @ ts)
             | None -> [| (o.thing, o.out_equiv, o.nothing) |]
             | exception El_abox.Full -> raise (Refused "the reasoner dl/el: the data uses the universal property, or an expression as a type, that is not reasoned yet")
@@ -829,7 +838,7 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
       | `Off -> diff ~now:(current v o) ~next:[||]
       | `All -> everything ()
       | `Some -> (
-        let b = match base ~caps ~threads v o with b -> b | exception Too_big m -> raise (Refused (Printf.sprintf "the reasoner dl/el stopped: %s" m)) in
+        let b = match base ~ask ~caps ~threads v o with b -> b | exception Too_big m -> raise (Refused (Printf.sprintf "the reasoner dl/el stopped: %s" m)) in
         let touched = ref [] in
         Array.iter
           (fun (ch : Group.change) ->
@@ -840,9 +849,9 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
           changes;
         if List.exists (fun x -> Hashtbl.mem b.tb.nominals x) !touched then everything ()
         else
-        let changed, reach = region v o b !touched in
+        let changed, reach = region ~ask v o b !touched in
         if trace then Printf.eprintf "dl/el: region %d individuals, %d to realise again\n%!" (Hashtbl.length reach) (Hashtbl.length changed);
-        match realise v o b reach changed with
+        match realise ~ask v o b reach changed with
         | Some ts -> diff ~now:(current ~only:changed v o) ~next:(sorted_unique ts)
         | None | (exception El_abox.Full) -> everything ())
 

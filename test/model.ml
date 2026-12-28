@@ -512,7 +512,32 @@ let history what (steps : schema -> step list) =
     (steps s);
   s, db, !rules, !told
 
+(* What a merge looks at: a rule that joins [n / 2] pairs, defined over [n] things, then one class taken apart, look at
+   facts in proportion to [n]. A merge that read the whole group's facts made it the square of it (10 s for a rule
+   defined over 60,000 things, and as much for a view without one of them). *)
+let merges_look () =
+  let looked n =
+    let db = fork empty in
+    let s = setup db in
+    let things = ok (write db (List.init n (fun i -> Add (-(i + 1), s.label, Value.Text (Printf.sprintf "m%d" i))))) in
+    let t i = thing things (-(i + 1)) in
+    ignore (ok (write db (List.concat (List.init (n / 2) (fun i -> [ Add (t i, s.d.(0), Value.Link (t (2 * i))); Add (t i, s.d.(0), Value.Link (t ((2 * i) + 1))) ])))));
+    let x = Var 0 in
+    let q e p v = { e; p; v } in
+    let joins = { name = "joins"; vars = 3; where = [ q x s.d.(0) (Var 1); q x s.d.(0) (Var 2) ]; ranges = []; head = Give (q (Var 1) Schema.p_same (Var 2)) } in
+    let from = !Reason.merge_looked in
+    ignore (ok (define db [ joins ]));
+    let defined = !Reason.merge_looked - from in
+    C.check (List.mem (t 7) (same (view db) (t 6))) "%d things: joined two by two" n;
+    ignore (ok (without (view db) [ t 6 ]));
+    defined, !Reason.merge_looked - from - defined
+  in
+  let d1, w1 = looked 2_000 and d2, w2 = looked 8_000 in
+  C.check (d2 < 6 * d1) "a rule that joins things, defined over 2,000 then 8,000 of them: its merges look at %d, then %d facts" d1 d2;
+  C.check (w2 < 6 * max w1 1000) "a view without one of them: %d, then %d" w1 w2
+
 let by_name () =
+  merges_look ();
   (* a database without a stamp whose derived facts are right: nothing is written, the stamp is made *)
   let mem = Mem_disk.disk (Mem_disk.create ()) in
   let db = ok (open_on mem "/db") in

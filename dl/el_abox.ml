@@ -36,7 +36,7 @@ type conc = Sub of int | Back of int * int * int  (* r, the region source, t *) 
    index, and a target: a region index, or -1 - the root of a frozen context) *)
 type input = { types : int list array; links : (int * int) list array }
 
-let saturate (base : El_sat.t) (inp : input) =
+let saturate ?(ask = ignore) (base : El_sat.t) (inp : input) =
   let ix = base.ix in
   let n = Array.length inp.types in
   let cs = Array.init n (fun _ -> new_ictx ()) in
@@ -189,7 +189,13 @@ let saturate (base : El_sat.t) (inp : input) =
         end)
       inp.links.(i)
   done;
-  while not (Queue.is_empty q) do let i, c = Queue.pop q in process i c done;
+  let done_ = ref 0 in
+  while not (Queue.is_empty q) do
+    let i, c = Queue.pop q in
+    incr done_;
+    if !done_ land 4095 = 0 then ask ();
+    process i c
+  done;
   cs
 
 (* the named classes (the caller's names) of a region individual's context, and whether it is unsatisfiable *)

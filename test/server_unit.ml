@@ -1997,6 +1997,93 @@ let timeouts () =
   check (match Cepheus.find ~timeout:5. v { triple with vars = 2; where = [ List.hd triple.where ] } with Ok rows -> List.length rows = n | Error _ -> false)
     "timeouts: a small question within its time"
 
+(* ---- a view's time: its opening (without some things, with rules, with writes) and a write in it are held to a
+   question's time and to their connection, as a question is; what they took of the views' room is given back ---- *)
+
+let view_times () =
+  let sim = Sim_disk.create (Rng.make 31) in
+  let disk = Sim_disk.disk sim in
+  disk.mkdir "/v";
+  let e = Result.get_ok (Engine.open_ disk "/v/shop") in
+  let v0 = Atomic.get e.published in
+  let hub = Live.create v0 ~tag:v0.group ~durable:max_int in
+  let d = { Core.memory = false; expiry = Expiry.create (); gone = Atomic.make false; journal = (fun () -> None); name = "shop"; index = 0; dir = "/v/shop"; view = (fun () -> Atomic.get e.published); sessions = Sessions.create ();
+            more = (fun () -> []); hub = (fun () -> hub); files = Files.cell ~disk ~master:(fun () -> Ok (String.make 32 'k')) "/v/shop/vault" } in
+  let commit ops = let b = Engine.prepare e [| ops, 0, "t" |] in Result.get_ok (Engine.commit e b).(0) in
+  let submit (_ : Core.db) ops _ _ k = k (Ok (commit ops)) in
+  let link name = { Schema.name; typ = Value.Tlink; many = true; unique = false } in
+  let ids, ops = Result.get_ok (Resolve.declare v0 [ { (link "p/n") with typ = Tint }; link "p/main"; link "p/a"; link "p/b"; link "p/c" ]) in
+  ignore (commit ops);
+  let[@warning "-8"] [ n_; main; a; b; far ] = ids in
+  let n = 12_000 and t0 = Schema.first_thing in
+  let q e p v = { Query.e; p; v } in
+  let rule name vars where head = { Rules.name; vars; where; ranges = []; head = Give head } in
+  let l i p j = Resolve.Add (t0 + i, p, Link (t0 + (j mod n))) in
+  ignore (commit (List.init n (fun i -> Resolve.Add (-(i + 1), n_, Int i))));
+  ignore (commit (List.concat (List.init n (fun i -> l i main (i * 7) :: l i a (i * 13) :: (if i mod 100 = 0 then [ l i main ((i * 7) + 1) ] else [])))));
+  let define rs = fst (Result.get_ok (Cepheus.define_ops (Atomic.get e.published) rs)) in
+  ignore (commit (define [ rule "one" 3 [ q (Var 0) main (Var 1); q (Var 0) main (Var 2) ] (q (Var 1) Schema.p_same (Var 2)); rule "ab" 2 [ q (Var 0) a (Var 1) ] (q (Var 1) b (Var 0)) ]));
+  let toks =
+    Tokens.with_tokens Tokens.empty
+      [ { Tokens.name = "r"; hash = Tokens.hash_of_text "cph_r"; databases = [ "shop", Tokens.Read ]; admin = false };
+        { Tokens.name = "w"; hash = Tokens.hash_of_text "cph_w"; databases = [ "shop", Tokens.Write ]; admin = false } ]
+  in
+  let server question_timeout =
+    Core.create ~server_id:"s" ~cluster_id:"c" ~dbs:[| d |] ~tokens:toks ~now:disk.now ~new_session:(let k = ref 0 in fun () -> incr k; !k) ~question_timeout ()
+  in
+  let conn ?(gone = fun () -> false) srv tok =
+    let out = Buffer.create 256 in
+    let rec c = lazy (Core.connect srv ~gone ~submit ~flush:(fun () -> let cc = Lazy.force c in Buffer.add_buffer out cc.Core.out; Buffer.clear cc.Core.out)) in
+    let c = Lazy.force c and next = ref 1 in
+    let send req =
+      let b = Buffer.create 64 and f = Buffer.create 64 in
+      Wire.put_request b req;
+      Wire.add_frame f ~id:!next ~kind:(Wire.request_kind req) ~flags:0 b;
+      incr next;
+      let bytes = Buffer.to_bytes f in
+      ignore (Core.input ~arrived:0 c bytes 0 (Bytes.length bytes));
+      c.flush ();
+      let s = Buffer.to_bytes out in
+      Buffer.clear out;
+      List.filter_map reply_of (Option.value (frames_of s) ~default:[])
+    in
+    ignore (send (Wire.Hello { version = Wire.version; token = "cph_" ^ tok; program = "t"; session = 0 }));
+    send
+  in
+  let view ?(ops = []) ?(rules = []) ?(without = []) () = Wire.View { db = 0; at = None; ops; rules = List.map (fun (r : Rules.t) -> r.name, Rules.to_text r) rules; without; outside = [] } in
+  let said = function [ Wire.Err e ] -> e.code | [ Viewed _ ] -> "viewed" | [ Receipt _ ] -> "written" | [] -> "nothing" | _ -> "?" in
+  let timed f = let t = Unix.gettimeofday () in let r = f () in r, Unix.gettimeofday () -. t in
+  let srv = server 0.02 in
+  let apart = [ Resolve.Retract (t0 + 100, main, Link (t0 + 701)) ] in
+  let walk = [ rule "start" 2 [ q (Var 0) a (Var 1) ] (q (Var 0) far (Var 1)); rule "walk" 3 [ q (Var 0) a (Var 1); q (Var 1) far (Var 2) ] (q (Var 0) far (Var 2)) ] in
+  List.iter
+    (fun (what, tok, req) ->
+      let r, took = timed (fun () -> conn srv tok req) in
+      check (said r = "timeout" && took < 0.5) "view times: %s ends timeout (%s, %.3f s)" what (said r) took)
+    [ "a view without a thing of a class", "r", view ~without:[ t0 + 701 ] ();
+      "a view with rules", "w", view ~rules:walk ();
+      "a view with a retraction that takes a class apart", "w", view ~ops:apart () ];
+  check (Atomic.get srv.view_changes = 0) "view times: the room taken given back (%d)" (Atomic.get srv.view_changes);
+  (* a write in a view held, its time's end leaving the view as it was *)
+  let send = conn srv "w" in
+  (match send (view ()) with
+   | [ Viewed id ] ->
+     let write ops = Wire.Write { db = id; serial = 0; floor = 0; ops; by = 0; why = "t"; expire = [] } in
+     let r, took = timed (fun () -> send (write apart)) in
+     check (said r = "timeout" && took < 0.5) "view times: a write in a view ends timeout (%s, %.3f s)" (said r) took;
+     let r = send (write [ Resolve.Add (t0, far, Link (t0 + 5)) ]) in
+     check (said r = "written" && Atomic.get srv.view_changes = 1) "view times: the view takes a write after it, the room of the one ended given back (%s, %d)" (said r)
+       (Atomic.get srv.view_changes)
+   | r -> check false "view times: a plain view (%s)" (said r));
+  (* its connection gone: no reply, and soon *)
+  let left = Atomic.make false in
+  let sg = conn ~gone:(fun () -> Atomic.get left) (server 0.) "r" in
+  let quit = Thread.create (fun () -> Thread.delay 0.01; Atomic.set left true) () in
+  let r, took = timed (fun () -> sg (view ~without:[ t0 + 701 ] ())) in
+  Thread.join quit;
+  check (r = [] && took < 0.5) "view times: a view whose connection closed ends with no reply (%s, %.3f s)" (said r) took;
+  check (said (conn (server 0.) "r" (view ~without:[ t0 + 701 ] ())) = "viewed") "view times: with time, the view is given"
+
 let reply_bounds () =
   let sim = Sim_disk.create (Rng.make 29) in
   let disk = Sim_disk.disk sim in
@@ -2508,6 +2595,7 @@ let () =
   sums_wire ();
   answer_bounds ();
   timeouts ();
+  view_times ();
   reply_bounds ();
   view_budget ();
   rdf_parts ();

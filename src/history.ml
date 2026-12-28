@@ -154,8 +154,8 @@ let undo w (g : Group.t) =
 
 (* The view after group [n], and the changes undone for it: Error (Too_old m) when the source does not reach it, m
    the oldest group it reaches, within [cap] changes undone; [within] fewer (a server's room for its views): past
-   them, Refused too_large *)
-let at_sized ?within (src : source) n =
+   them, Refused too_large. [ask]: called before each group, it ends the walk by raising *)
+let at_sized ?(ask = ignore) ?within (src : source) n =
   let v0 = src.newest in
   let room = match within with Some w -> min w !cap | None -> !cap in
   if n < 0 || n > v0.group then Error (Failed (Invalid (Printf.sprintf "no group %d: the database is at group %d" n v0.group)))
@@ -165,6 +165,7 @@ let at_sized ?within (src : source) n =
     let w = start v0 and undone_n = ref 0 and stopped = ref None in
     match
       src.back ~before:(v0.group + 1) (fun g ->
+          ask ();
           if g.n <= n then `Stop
           else if g.n <> w.v.group then (stopped := Some (Failed (Invalid (Printf.sprintf "the history lacks group %d" w.v.group))); `Stop)
           else if !undone_n + Array.length g.changes > room then (

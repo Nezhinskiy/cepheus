@@ -87,8 +87,21 @@ exception Background
 (* past a data write's budget: a refusal, unless the group changes the ontology (then a change's budget) *)
 exception Exceeded of string
 
-(* never set: the [stop] of a group that cannot be cancelled *)
-let never = Atomic.make false
+(* What may end a group's reasoning before its end: [ask] is called from time to time (each 65,536 candidates read,
+   each 1,024 facts derived, and between its passes over the database), and ends it by raising: a view's question past
+   its time or whose asker is gone (Query.check), a change whose database closes. [alone]: a change in the background,
+   reasoned on one domain. It may be called by several domains at once *)
+type stop = { ask : unit -> unit; alone : bool }
+
+(* a group that goes to its end *)
+let never = { ask = ignore; alone = false }
+
+(* a view's: a question's stop *)
+let asked ask = { ask; alone = false }
+
+(* a change's, cancelled once [a] is set *)
+let cancelled_by a =
+  { ask = (fun () -> if Atomic.get a then raise (Refused "the change was cancelled: the database closes")); alone = true }
 
 (* The derived facts a change of the rules sets apart for a run of its own (Engine, the background path): the facts it
    adds (absent from the view, derived only after it) of properties that take many values and none unique (no check
@@ -137,6 +150,7 @@ let walk_retract = ref true  (* false: a closure's retractions by B/F through it
 let module_seconds = ref 0. (* of [seconds]: the closure modules' work, their facts found and put aside *)
 let bulk_groups = ref 0  (* large groups reasoned on their sorted prefix *)
 let merge_seconds = ref 0. (* of [seconds]: equalities applied, their facts rewritten *)
+let merge_looked = ref 0  (* the group's facts the merges looked at for those that name a joined thing (the tests read it) *)
 let sink_facts = ref 0  (* facts a change's sinks made by sink_heads *)
 let el_seconds = ref 0.  (* the EL reasoner's work (its plugin's El_view), beside [seconds] *)
 let heads_every = ref max_int  (* a change's sink heads deduplicated every this many at most (tests make it small) *)
@@ -677,8 +691,8 @@ and ctx = {
   mutable walk : int;  (* candidates the plans read so far ([work_per]) *)
   mutable wlimit : int;
   mutable wnext : int;  (* the next count [walk_slow] looks at: [wlimit], or the next cancel check, before *)
-  mutable whole : bool;  (* the group is a change: [limit] is a change's, [stop] is checked *)
-  mutable stop : bool Atomic.t;  (* set: a change cancelled (its database closes) *)
+  mutable whole : bool;  (* the group is a change: [limit] is a change's *)
+  mutable stop : stop;
   mutable vp : Bytes.t;  (* by property: 1 when the view may hold facts of it (a load: the view lacks most); empty: all *)
   per_rule : int array;
   mutable side_e : Bulk.ints;  (* the modules' facts that go to the output directly: things, properties, values *)
@@ -788,7 +802,7 @@ let[@inline never] walk_slow c name =
            (Printf.sprintf "rule %s read more than %d candidates of its patterns for a group of %d facts" name c.wlimit
               ((c.limit - !budget_base) / max 1 !budget_per)))
   end;
-  if Atomic.get c.stop then refuse "the change was cancelled: the database closes";
+  c.stop.ask ();
   c.wnext <- (if c.wlimit - c.walk <= 65536 then c.wlimit else c.walk + 65536)
 
 (* one candidate read by a plan of rule [name] *)
@@ -2599,7 +2613,7 @@ let[@inline never] over_budget c =
            (Printf.sprintf "rule %s derived more than %d facts from a group of %d facts" (fst best) c.limit
               ((c.limit - !budget_base) / max 1 !budget_per)))
   end
-  else if c.derived land 1023 = 0 && Atomic.get c.stop then refuse "the change was cancelled: the database closes"
+  else if c.derived land 1023 = 0 then c.stop.ask ()
 
 let[@inline never] count_derived c ri =
   c.derived <- c.derived + 1;
@@ -2869,7 +2883,7 @@ let[@inline never] sink c ri e p w =
   A.unsafe_set h.hv i w;
   A.unsafe_set h.hr i ri;
   h.nh <- i + 1;
-  if i land 1023 = 1023 && Atomic.get c.stop then refuse "the change was cancelled: the database closes";
+  if i land 1023 = 1023 then c.stop.ask ();
   if h.nh >= h.lim then begin
     let fresh = sink_heads c ~final:false in
     if c.derived + fresh > c.limit then ignore (sink_heads c ~final:true);
@@ -2903,11 +2917,11 @@ let [@inline never] worker_ctx c =
            buf_a = buf_create 16; buf_b = buf_create 16; seen = iset_create (); seen2 = iset_create (); pt = ws_create ();
            heads_none = Hashtbl.create 1; sinks = [||]; hd = heads_create () }
 
-(* not for a change in the background ([stop] is its own): its domain alone, so that the writer and its clients keep
+(* not for a change in the background (its [stop] is [alone]): its domain alone, so that the writer and its clients keep
    the other cores while it runs (measured again with a rule's instances in morsels: the same build, and the writers'
    throughput lower beside it) *)
 let par_ok c =
-  !Bulk.threads > 1 && c.stop == never && (not c.prog.eq) && ((not c.prog.stratified) || c.plain_derive) && Array.for_all (fun w -> w >= 0) c.cw
+  !Bulk.threads > 1 && (not c.stop.alone) && (not c.prog.eq) && ((not c.prog.stratified) || c.plain_derive) && Array.for_all (fun w -> w >= 0) c.cw
   (* a rule that computes interns the texts and floats it gives as it derives them: in one domain *)
   && (not (Array.exists Rules.has_exprs c.prog.src))
   (* what a view's rules may not give is seen as each instance is found *)
@@ -3780,13 +3794,24 @@ let [@inline never] facts_naming c (ts : (int, unit) Hashtbl.t) f =
         List.iter (fun p -> S.iter_things v p x (fun e -> let s = st e p x in if s > 0 then once e p x s)) links
       end)
     ts_l;
-  let n = ws.n in
-  for y = 0 to n - 1 do
-    if base ws y = 0 && now ws y > 0 then begin
-      let e = fe ws y and p = fp ws y and w = fw ws y in
-      if p <> Schema.p_same && (Hashtbl.mem ts e || (Hashtbl.mem ts w && ptype v p = link_code)) then once e p w (now ws y)
-    end
-  done
+  (* the facts the group made present: found by the chains, a lookup a property and thing (a merge that scanned the
+     group's facts made n merges over m facts cost n * m); a small group's are read through *)
+  let np = Schema.count v.schema in
+  if ws.nb > 0 || Bytes.length ws.need > 0 || ws.n <= 2 * np * List.length ts_l then begin
+    merge_looked := !merge_looked + ws.n;
+    for y = 0 to ws.n - 1 do
+      if base ws y = 0 && now ws y > 0 then begin
+        let e = fe ws y and p = fp ws y and w = fw ws y in
+        if p <> Schema.p_same && (Hashtbl.mem ts e || (Hashtbl.mem ts w && ptype v p = link_code)) then once e p w (now ws y)
+      end
+    done
+  end
+  else begin
+    let ids = ref [] in
+    let chain t p k = let y = ref (idx_head t p k) in while !y >= 0 do (incr merge_looked; if base ws !y = 0 && now ws !y > 0 then ids := !y :: !ids); y := idx_next t !y done in
+    List.iter (fun x -> for p = 0 to np - 1 do if p <> Schema.p_same then chain ws.ie p x done; List.iter (fun p -> chain ws.iw p x) links) ts_l;
+    List.iter (fun y -> once (fe ws y) (fp ws y) (fw ws y) (now ws y)) (List.sort_uniq compare !ids)
+  end
 
 (* The equalities found in a round, applied at its end (so that no plan runs over a state that changes under it):
    classes merged, the smaller into the larger (union by size, Tarjan 1975: a thing changes class O(log n) times), the
@@ -4614,7 +4639,7 @@ let rec run ?background ?limit ?stop ?apart ?(enforce = true) ~(v0 : Store.view)
    group that needs it: El_hook), then the rules above it (those that read its facts: Rules.upper) on its changes. A
    change of the axioms (or of the reasoner's rule) is a change: in the background in the threaded writer,
    under a change's budget *)
-and el ?(background = false) ?limit ?stop ?apart ~enforce ~(v0 : Store.view) ((v, changes) : Store.view * Group.change array) =
+and el ?(background = false) ?limit ?(stop = never) ?apart ~enforce ~(v0 : Store.view) ((v, changes) : Store.view * Group.change array) =
   if not (Schema.has_rules v.schema || Schema.has_rules v0.schema) then v, changes
   else if not (El_hook.enabled v || El_hook.enabled v0) then v, changes
   else begin
@@ -4653,8 +4678,8 @@ and el ?(background = false) ?limit ?stop ?apart ~enforce ~(v0 : Store.view) ((v
       | None -> !budget_base + (!budget_per * Array.length changes) + if tbox then !change_per * S.facts v0 else 0
     in
     let t0 = Unix.gettimeofday () in
-    match impl.after ~v0 ~limit v changes with
-    | r -> el_seconds := !el_seconds +. (Unix.gettimeofday () -. t0); if ups = [] then r else above ~limit ?stop ?apart ~enforce ~n:(Array.length changes) v r
+    match impl.after ~ask:stop.ask ~v0 ~limit v changes with
+    | r -> el_seconds := !el_seconds +. (Unix.gettimeofday () -. t0); if ups = [] then r else above ~limit ~stop ?apart ~enforce ~n:(Array.length changes) v r
     | exception El_hook.Refused m -> raise (Refused m)
   end
 
@@ -4813,13 +4838,25 @@ and again ?limit ?(every = false) ~enforce ~stop ~(v0 : Store.view) (v : Store.v
   (* the derived facts of these properties, out *)
   let es = buf_create 256 and ps = buf_create 256 and ws = buf_create 256 in
   for p = 0 to np - 1 do
+    if on p && not (El_hook.is_output v p) then stop.ask ();
     if on p && not (El_hook.is_output v p) then S.iter_derived v p (fun e w -> buf_push es e; buf_push ps p; buf_push ws w)
   done;
   let arr b n = Array.init n (fun i -> buf_get b i) in
+  let seen = ref 0 in
+  let look () = incr seen; if !seen land 4095 = 0 then stop.ask () in
+  (* in pieces, so that [stop] is asked between them *)
   let put v n es ps ws ~old ~state =
+    stop.ask ();
     let o = Store.fact_order es ps ws n in
-    let at a = Array.map (fun i -> a.(i)) o in
-    S.set_sorted ~olds:(Array.make n old) v (at es) (at ps) (at ws) (Array.make n state) n
+    let v = ref v and lo = ref 0 in
+    while !lo < n do
+      let k = min 32768 (n - !lo) in
+      let at a = Array.init k (fun i -> a.(o.(!lo + i))) in
+      v := S.set_sorted ~olds:(Array.make k old) !v (at es) (at ps) (at ws) (Array.make k state) k;
+      lo := !lo + k;
+      stop.ask ()
+    done;
+    !v
   in
   let n = es.bn in
   let es = arr es n and ps = arr ps n and ws = arr ws n in
@@ -4833,6 +4870,7 @@ and again ?limit ?(every = false) ~enforce ~stop ~(v0 : Store.view) (v : Store.v
      [left] are those of every run before, joined *)
   let left = unsaid () in
   let rec go () =
+    stop.ask ();
     match reason ~limit ~before:v0 ~left ~enforce ~whole:true ~stop ~added_idx ~v0:told told [||] [||] gen false with
     | r -> r
     | exception Second (w, l) ->
@@ -4850,13 +4888,14 @@ and again ?limit ?(every = false) ~enforce ~stop ~(v0 : Store.view) (v : Store.v
   let gone = ref [] and k = ref 0 in
   let ge = Array.make n 0 and gp = Array.make n 0 and gw = Array.make n 0 in
   for i = 0 to n - 1 do
+    look ();
     if S.state v' es.(i) ps.(i) ws.(i) = 0 then begin
       ge.(!k) <- es.(i); gp.(!k) <- ps.(i); gw.(!k) <- ws.(i); incr k;
       gone := { Group.kind = Underived; e = es.(i); p = ps.(i); v = value_of v ps.(i) ws.(i) } :: !gone
     end
   done;
   let word (ch : Group.change) = match S.word v' ch.v with Some w -> w | None -> -1 in
-  let fresh = List.filter_map (fun (ch : Group.change) -> let w = word ch in if S.state v ch.e ch.p w = 2 then None else Some (ch, w)) (Array.to_list derived) in
+  let fresh = List.filter_map (fun (ch : Group.change) -> look (); let w = word ch in if S.state v ch.e ch.p w = 2 then None else Some (ch, w)) (Array.to_list derived) in
   let v = { v with dict = v'.dict; part = v'.part } in
   let v = put v !k (Array.sub ge 0 !k) (Array.sub gp 0 !k) (Array.sub gw 0 !k) ~old:2 ~state:0 in
   let a = Array.of_list fresh in

@@ -49,7 +49,14 @@ let backend c (t : Core.rdf_target) : Rdf_map.backend =
   let view () = match t.tview with Some h -> Core.view_state h | None -> t.tdb.view () in
   let write ~why ops : (Cepheus.receipt, Cepheus.error) result =
     match t.tview with
-    | Some h -> ( try Core.view_resolve c h ~by:0 ~why ops with Pages.Unreadable m -> Error (Damaged m) | Core.View_full m -> raise (Refused_now ("too_large", m)))
+    | Some h -> (
+      (* each group, a question's time (Core.in_time) *)
+      let stop = Core.question_stop c 0 in
+      try Core.view_resolve c h ~ask:(fun () -> Query.check stop) ~by:0 ~why ops with
+      | Pages.Unreadable m -> Error (Damaged m)
+      | Core.View_full m -> raise (Refused_now ("too_large", m))
+      | Query.Timeout t -> Atomic.incr c.srv.timed_out; raise (Refused_now ("timeout", Query.timeout_message t))
+      | Query.Cancelled -> Core.cancelled c; raise Cut)
     | None -> Core.write_wait c t.tdb ~why ops
   in
   let rec declare ?(tries = 8) props =

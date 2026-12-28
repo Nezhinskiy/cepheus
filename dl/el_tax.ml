@@ -36,7 +36,9 @@ let chunked ~threads nc g =
 
 let each ~threads (classes : int array) f = chunked ~threads (Array.length classes) (fun lo hi -> for j = lo to hi - 1 do f classes.(j) done)
 
-let build ?(threads = 1) (s : El_sat.t) =
+let build ?(threads = 1) ?(ask = ignore) (s : El_sat.t) =
+  let chunked ~threads nc g = chunked ~threads nc (fun lo hi -> ask (); g lo hi) in
+  let each ~threads (classes : int array) f = chunked ~threads (Array.length classes) (fun lo hi -> for j = lo to hi - 1 do f classes.(j) done) in
   let ix = s.ix in
   let n = ix.n in
   let rep = Array.init n Fun.id in
@@ -74,6 +76,7 @@ let build ?(threads = 1) (s : El_sat.t) =
       let m = Mutex.protect free_m (fun () -> match !free with m :: tl -> free := tl; m | [] -> Array.make n (-1)) in
       for j = lo to hi - 1 do
         let c = ix.classes.(j) in
+        if j land 63 = 0 then ask ();
         if sat c && rep.(c) = c then begin
           let cands = Array.copy supers.(c) in
           (* the most specific first: a strict subsumer of x has fewer subsumers than x, so candidates of the same

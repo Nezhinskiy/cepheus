@@ -76,11 +76,19 @@ type t = {
   mutable taken : int;
   mutable ops : Resolve.op list;  (* those to come, the newest first *)
   mutable frontier : int list;
+  ask : unit -> unit;  (* called from time to time: it ends the work by raising (Reason.stop) *)
+  mutable asked : int;
 }
 
 exception Stop of error
 
+(* one more thing or fact looked at *)
+let look t =
+  t.asked <- t.asked + 1;
+  if t.asked land 1023 = 0 then t.ask ()
+
 let push t op =
+  look t;
   t.taken <- t.taken + 1;
   if t.taken > t.cap then raise_notrace (Stop (Too_many t.cap));
   t.ops <- op :: t.ops
@@ -138,6 +146,7 @@ let rec spread t (v : Store.view) =
     t.frontier <- [];
     let read p = (not (Schema.is_system p)) && (not (Schema.retired v.schema p)) && not (Schema.is_stamp v.schema p) in
     let own e =
+      look t;
       let ps = ref [] in
       Store.iter_facts v e (fun p _ -> match !ps with q :: _ when q = p -> () | _ -> ps := p :: !ps);
       List.iter (fun p -> if read p then strip t v e p) (List.rev !ps)
@@ -151,6 +160,7 @@ let rec spread t (v : Store.view) =
       match Schema.find v.schema p with
       | Some ({ typ = Value.Tlink; _ } as d) when read p && not (Hashtbl.mem t.outside p) ->
         let link e x =
+          look t;
           if not (Hashtbl.mem t.hidden e) then begin
             let st = Store.state v e p x in
             if st = 1 then take t v d e p x;
@@ -158,6 +168,7 @@ let rec spread t (v : Store.view) =
           end
         in
         let facts = Store.count_prop v p in
+        t.ask ();
         if facts > 0 then
           if count <= facts then List.iter (fun x -> let l = ref [] in Store.iter_things v p x (fun e -> l := e :: !l); List.iter (fun e -> link e x) !l) things
           else begin
@@ -197,8 +208,9 @@ let caught f = match f () with x -> Ok x | exception Stop e -> Error e
 
 (* What a view of [v] without [things] takes away: the asserted facts of each and the links to it, and what goes with
    them (above). [outside]: links left as they are, their numbers being those of another database's things: each marked
-   cepheus/outside. [may]: the properties the asker may read (all of them if not given). *)
-let plan ?(cap = max_int) ?(outside = []) ?(may = fun _ -> true) (v : Store.view) things : (t, error) result =
+   cepheus/outside. [may]: the properties the asker may read (all of them if not given). [ask]: called from time to time
+   while the plan is made, and applied: it ends the work by raising. *)
+let plan ?(ask = ignore) ?(cap = max_int) ?(outside = []) ?(may = fun _ -> true) (v : Store.view) things : (t, error) result =
   let invalid fmt = Printf.ksprintf (fun s -> Error (Failed (Invalid s))) fmt in
   let marked p = let r = ref false in Store.iter_values v p Schema.p_outside (fun w -> if w <> 0 then r := true); !r in
   if List.compare_length_with things max_things > 0 then invalid "%s" (too_many_things (List.length things))
@@ -228,7 +240,7 @@ let plan ?(cap = max_int) ?(outside = []) ?(may = fun _ -> true) (v : Store.view
         { orig = v; cap; may; outside = Hashtbl.create 8; hidden = Hashtbl.create 64; stripped = Hashtbl.create 8; roles; names;
           iri = (match Schema.by_name v.schema "rdf/iri" with Some p -> p | None -> -1);
           expressions = List.filter (fun p -> roles.(p) = Expression) (List.init n Fun.id); raw = Array.mem Cell roles; round = 0; taken = 0; ops = [];
-          frontier = [] }
+          frontier = []; ask; asked = 0 }
       in
       List.iter (fun p -> Hashtbl.replace t.outside p ()) outside;
       caught (fun () ->
@@ -247,6 +259,7 @@ let after t (v : Store.view) (g : Group.t) =
   let seen = Hashtbl.create 64 in
   Array.iter
     (fun (c : Group.change) ->
+      look t;
       if (c.kind = Retracted || c.kind = Underived) && c.e >= Schema.first_thing && c.p < Array.length t.roles && not (Hashtbl.mem t.hidden c.e) then begin
         if t.roles.(c.p) <> Plain then loses t v c.e c.p
         else if t.raw && t.names.(c.p) && not (Hashtbl.mem seen c.e) then begin
@@ -270,7 +283,7 @@ let apply t ~time : (Store.view * int, error) result =
     | l -> (
       t.ops <- [];
       t.round <- t.round + 1;
-      match Resolve.resolve ~leaving:true v ~n:(v.group + 1) ~time ~by:0 ~why:"suppose" l with
+      match Resolve.resolve ~leaving:true ~stop:(Reason.asked t.ask) v ~n:(v.group + 1) ~time ~by:0 ~why:"suppose" l with
       | Error e -> Error (Failed e)
       | Ok (v', g, _) -> (
         let n = n + Array.length g.changes and left = Hashtbl.length t.hidden in

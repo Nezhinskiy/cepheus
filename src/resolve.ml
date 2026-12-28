@@ -263,7 +263,7 @@ end
 (* [reason]: what the rules make of the group's asserted changes (Reason.run; the background path of a change gives
    its own, Engine). [leaving]: the group takes away what a view is made without (Without): no thing is deleted by it, so
    a link to a thing that stops being of its kind does nothing (no cascade, no refusal), and no constraint refuses it *)
-let resolve ?(bootstrap = false) ?(leaving = false) ?(reason = fun ~v0 v changes words -> Reason.run ~enforce:(not leaving) ~v0 v changes words) (v0 : Store.view) ~n ~time ~by ~why ops =
+let resolve ?(bootstrap = false) ?(leaving = false) ?(stop = Reason.never) ?(reason = fun ~v0 v changes words -> Reason.run ~stop ~enforce:(not leaving) ~v0 v changes words) (v0 : Store.view) ~n ~time ~by ~why ops =
   try
     (* new things: negative ids, numbered in order of first use *)
     let temps = Hashtbl.create 4 and order = ref [] in
@@ -302,8 +302,10 @@ let resolve ?(bootstrap = false) ?(leaving = false) ?(reason = fun ~v0 v changes
     (* an asserted change, with the state the fact had (one lookup does both): an addition of a fact a rule derives
        makes it asserted too; a retraction of a fact only derived is refused, naming the rule (choice 10.4 of the
        reasoner design) *)
-    let v_before = v0 in
+    let v_before = v0 and changed = ref 0 in
     let assert_word add e p x vi w =
+      incr changed;
+      if !changed land 1023 = 0 then stop.Reason.ask ();
       let v1, prev = Store.swap vi e p w (if add then 1 else 0) in
       let kind : Group.kind option =
         match add, prev with

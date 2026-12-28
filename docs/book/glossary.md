@@ -529,7 +529,7 @@ the usual one, both are given.
   `discrete = true` (definition 1, `percentile_disc`). [Cesia](cesia.md#reports-avg-countx-values-quantile-variance-stddev-trunc)
 - **question** — Cepheus' query: patterns over variables. [concepts](concepts.md#questions)
 - **question timeout** — the time a question may take before it ends with the code `timeout`: the server's
-  `question_timeout` (30 s by default), or a program's shorter `timeout`. [server](server.md#clustertoml)
+  `question_timeout` (30 s by default), or a program's shorter `timeout`; a view's opening has it too. [server](server.md#clustertoml)
 - **radix sort** (least significant digit first) — a sort that sorts by the lowest digit, then the next, each pass a
   stable counting sort, so that the order of the lower digits is kept: $O(n \times \text{digits})$. A large group's values inside a
   property are sorted with 11-bit digits (Knuth, vol. 3, 5.2.5), each pass from one buffer to the other, and so are
