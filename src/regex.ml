@@ -16,16 +16,26 @@ let max_program = 20_000
 
 (* ---- code points ---- *)
 
+(* the code points of a text, a byte that is no UTF-8 one of them *)
+let length s =
+  let n = String.length s and i = ref 0 and m = ref 0 in
+  while !i < n do
+    i := !i + (if Char.code (String.unsafe_get s !i) < 0x80 then 1 else snd (Utf8.at s !i));
+    incr m
+  done;
+  !m
+
 let decode s =
   let n = String.length s in
-  let out = ref [] and offs = ref [] and i = ref 0 in
-  while !i < n do
+  let m = length s in
+  let out = Array.make m 0 and offs = Array.make (m + 1) n and i = ref 0 in
+  for j = 0 to m - 1 do
     let c, k = Utf8.at s !i in
-    out := (if c < 0 then Char.code s.[!i] else c) :: !out;
-    offs := !i :: !offs;
+    out.(j) <- (if c < 0 then Char.code s.[!i] else c);
+    offs.(j) <- !i;
     i := !i + k
   done;
-  Array.of_list (List.rev !out), Array.of_list (List.rev (n :: !offs))
+  out, offs
 
 (* simple case mappings: ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic *)
 let lower c =
@@ -341,7 +351,11 @@ let compile node =
     | Bol -> ignore (emit IBol)
     | Eol -> ignore (emit IEol)
     | Rep (a, lo, hi, greedy) -> (
-      for _ = 1 to lo do gen a done;
+      (* a body of no step, as (?:), is itself however many times: not made again, or its repetitions nested would
+         never end *)
+      let before = !len in
+      if lo > 0 then gen a;
+      if !len > before then for _ = 2 to lo do gen a done;
       match hi with
       | None ->
         (* L: split body, out; body; jmp L *)
@@ -414,13 +428,18 @@ let make ?(flags = "") pattern =
 exception Budget
 
 (* the work of a search, in units: a thread added or stepped is one, a capture array copied its length, a code point
-   compared one. A search given a budget (units left) raises Budget past it. *)
+   compared one. A search given a budget (units left) raises Budget past it; one given a [tick] calls it each [pace]
+   units instead, and goes on: what looks at a deadline. *)
+let pace = 1024
 
 (* the first match at or after [from] in the code points [s]: Some (start, end, captures (2 per group, -1 if none)) *)
-let search ?budget (r : t) (s : int array) from =
+let search ?budget ?tick (r : t) (s : int array) from =
   let n = Array.length s in
-  let left = match budget with Some b -> b | None -> ref max_int in
-  let spend k = left := !left - k; if !left < 0 then raise Budget in
+  let left = match budget, tick with Some b, _ -> b | None, Some _ -> ref pace | None, None -> ref max_int in
+  let spend k =
+    left := !left - k;
+    if !left < 0 then match tick with Some f -> f (); left := pace | None -> raise Budget
+  in
   match r.literal with
   | Some lit ->
     let m = Array.length lit in
@@ -444,11 +463,12 @@ let search ?budget (r : t) (s : int array) from =
         match prog.(pc) with
         | Jmp t -> add list step t caps
         | Split (a, b) -> add list step a caps; add list step b caps
-        | Save k ->
+        | Save k when k < nsave ->
           spend nsave;
           let c = Array.copy caps in
-          if k < nsave then c.(k) <- step;
+          c.(k) <- step;
           add list step (pc + 1) c
+        | Save _ -> add list step (pc + 1) caps
         | IBol ->
           if step = 0 || (r.multi && (s.(step - 1) = 0x0A)) then add list step (pc + 1) caps
         | IEol ->
@@ -499,14 +519,23 @@ let search ?budget (r : t) (s : int array) from =
     done;
     Option.map (fun c -> c.(0), c.(1), c) !result
 
-let matches r subject = let s, _ = decode subject in search r s 0 <> None
+(* does it match: its groups kept for nothing (a pattern of thousands of groups would hold a copy of them a thread) *)
+let matches ?tick r subject = let s, _ = decode subject in search ?tick { r with ngroups = 0 } s 0 <> None
+
+(* the words that the threads of a search may hold at once: each step of the program one, with its groups *)
+let search_words r = Array.length r.prog * (12 + (2 * (r.ngroups + 1)))
 
 (* REPLACE: every match replaced, $n its group n, \$ and \\ themselves *)
-let replace r subject repl =
+(* [made]: told the bytes about to be added to the answer; [tick]: as search's *)
+let replace ?tick ?(made = ignore) r subject repl =
   let s, offs = decode subject in
+  let budget = match tick with Some _ -> Some (ref pace) | None -> None in
   let n = Array.length s in
   let b = Buffer.create (String.length subject) in
-  let sub a z = Buffer.add_string b (String.sub subject offs.(a) (offs.(z) - offs.(a))) in
+  let sub a z =
+    made (offs.(z) - offs.(a));
+    Buffer.add_substring b subject offs.(a) (offs.(z) - offs.(a))
+  in
   let ng = r.ngroups in
   let add_repl caps =
     let m = String.length repl in
@@ -531,11 +560,13 @@ let replace r subject repl =
     done
   in
   let rec go from =
-    match search r s from with
+    match search ?budget ?tick r s from with
     | None -> sub from n
     | Some (a, z, caps) ->
       if a = z then bad "a pattern that matches the empty string (REPLACE refuses it: XPath's FORX0003)";
       sub from a;
+      made (String.length repl);
+      (match budget with Some left -> left := !left - 1 - (Array.length r.prog / 16) | None -> ());
       if r.literal <> None then Buffer.add_string b repl else add_repl caps;
       go z
   in

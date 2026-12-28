@@ -284,6 +284,8 @@ application utilise les valeurs par défaut, et la taille du cache (`set_cache`)
 |---|---|---|
 | une requête, un update | 1 Mio de texte ; les groupes, les expressions et les paths imbriqués à 256 niveaux ; un path de 1 000 pas ; 10 000 triple patterns | `Sparql_parse.max_length`, `max_depth`, `max_path_steps`, `max_triples` |
 | les solutions que tient une étape d'une requête | 1 000 000 (`[sparql] max_rows` sur le serveur) | `Sparql_eval.default_limits` |
+| les octets que prend une requête | aucune limite par défaut ; dans un programme, le `memory` de `Sparql` : au-delà, `too_large` | `Sparql_query.options`, `Sparql_budget` |
+| les triples d'un pattern planifiés ensemble | 512 dans une requête qui a un temps ou une mémoire ; au-delà, lus un par un | `Sparql_data.max_planned` |
 | les nœuds que la clôture d'un path atteint depuis un départ | 1 000 000 | `Sparql_eval.default_limits` |
 | une jointure demandée ligne par ligne (un bind join) | un côté gauche de 256 solutions au plus | `Sparql_eval.default_limits` |
 | les changements d'un update | 1 000 000 (un seul groupe) | `Sparql_update.default_options` |

@@ -4,6 +4,12 @@
 
 Fixed:
 
+- A SPARQL query could take all the memory of the program that asked it, within its `timeout` and the 1,000,000
+  solutions of a step: 745 MB for the pairs of 2,000 names. `cepheus.Sparql(..., memory = bytes)` bounds what a query
+  takes, its rows and its texts counted as they are made; past it, an `Err` of Code `too_large`. Without it nothing
+  changes but this: the rows of a step are counted as they are made, by every domain together, and a `timeout` holds
+  in every function, join, sort and path, where a regular expression or a `MINUS` went past it.
+- A regular expression that repeats an empty group (`(?:(?:){100000}){100000}`) never ended, in SPARQL and in formulas.
 - The first answer of a `Watch` could miss a write already answered, for about the time of an fsync: when another watch
   of the database was open at the server, or when the program already watched the same question. A program that read a
   person's rights from it could act on rights just taken away. It now holds every write answered before it was asked,

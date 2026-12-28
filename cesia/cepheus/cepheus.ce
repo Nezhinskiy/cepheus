@@ -479,8 +479,15 @@ Literal(text, lang = missing, datatype = missing) = {Literal: text, Lang: lang, 
     pasted into the query, so that no value can change what it asks. It reads where the database is read here: a
     fork, or a database on the server's machine (Code "remote" elsewhere: the server's SPARQL endpoint over HTTP).
 
-      cepheus.Sparql("SELECT ?p WHERE { ?p <http://schema.org/name> ?name }", db, params = {name: "Ada Lovelace"})? *)
-Sparql(query, db, params = missing, timeout = missing) = sparql(db, query, params, timeout)
+      cepheus.Sparql("SELECT ?p WHERE { ?p <http://schema.org/name> ?name }", db, params = {name: "Ada Lovelace"})?
+
+    A query from someone else is given its bounds: timeout, the seconds it may take (past them, Code "timeout"), and
+    memory, the bytes it may take, those of its answer and of every step before it. Past them it stops at once, an
+    Err of Code "too_large", as for a step of more than 1,000,000 solutions. Without memory, only the solutions of a
+    step are counted, whatever their size, and the Code is "invalid".
+
+      cepheus.Sparql(asked, db, timeout = 5, memory = 200000000) *)
+Sparql(query, db, params = missing, timeout = missing, memory = missing) = sparql(db, query, params, timeout, memory)
 
 (** A SPARQL 1.1 update (INSERT DATA, DELETE DATA, DELETE/INSERT ... WHERE, CLEAR, DROP, CREATE, COPY, MOVE, ADD;
     several, separated by ;) as one group of the database, all or nothing, why kept with it in the history: an Ok of

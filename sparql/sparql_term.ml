@@ -40,9 +40,9 @@ let rdf_lang_string = T.lang_string
 let lit ?(lang = "") ?(dt = xsd_string) lex = Lit { lex; dt = (if lang <> "" then rdf_lang_string else dt); lang }
 let str s = Lit { lex = s; dt = xsd_string; lang = "" }
 let int n = Lit { lex = string_of_int n; dt = xsd_integer; lang = "" }
-let bool b = Lit { lex = (if b then "true" else "false"); dt = xsd_boolean; lang = "" }
-let true_ = bool true
-let false_ = bool false
+let true_ = Lit { lex = "true"; dt = xsd_boolean; lang = "" }
+let false_ = Lit { lex = "false"; dt = xsd_boolean; lang = "" }
+let bool b = if b then true_ else false_
 
 (* ---- the integer types (XSD 1.1, 3.4.13 to 3.4.25): their ranges ---- *)
 

@@ -284,6 +284,8 @@ defaults, and the cache's size (`set_cache`).
 |---|---|---|
 | a query, an update | 1 MiB of text; groups, expressions and paths nested 256 deep; a path of 1,000 steps; 10,000 triple patterns | `Sparql_parse.max_length`, `max_depth`, `max_path_steps`, `max_triples` |
 | the solutions a step of a query holds | 1,000,000 (`[sparql] max_rows` on the server) | `Sparql_eval.default_limits` |
+| the bytes a query takes | none by default; in a program, `Sparql`'s `memory`: past it, `too_large` | `Sparql_query.options`, `Sparql_budget` |
+| the triples of a pattern planned together | 512 in a query with a time or a memory; past them, read one at a time | `Sparql_data.max_planned` |
 | the nodes a path's closure reaches from one start | 1,000,000 | `Sparql_eval.default_limits` |
 | a join asked row by row (a bind join) | a left side of at most 256 solutions | `Sparql_eval.default_limits` |
 | the changes of an update | 1,000,000 (one group) | `Sparql_update.default_options` |

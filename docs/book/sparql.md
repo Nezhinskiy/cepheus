@@ -159,6 +159,29 @@ end
 Ada
 ```
 
+**A question from someone else.** Any text is a query, and a short one can ask for the pairs of every name with every
+other. A program that takes queries from its users bounds each: `timeout`, the seconds it may take, and `memory`, the
+bytes it may take, its answer's and those of every step before it. Past either it stops at once, an `Err` whose Code
+says which: `"timeout"` or `"too_large"`, where a query that is wrong has `"syntax"` or `"invalid"`.
+
+```cesia norun
+pairs = "SELECT DISTINCT * WHERE { ?a ?p ?x . ?b ?q ?y . ?c ?r ?z . ?d ?s ?t }"
+io.Print(cepheus.Sparql(pairs, test, timeout = 5, memory = 20000).Error.Code)
+```
+
+```text
+too_large
+```
+
+The bytes are counted as the rows and the texts are made, never once a step is whole, and texts count by their size
+(`CONCAT`, `REPLACE`, `GROUP_CONCAT`…), so that nothing is built to be refused. They are those of the answer's blocks in
+memory, not a measure of the process: whatever else runs, the same query on the same facts is answered or refused
+alike, but within a hundredth of its bound (the engine's domains share a large question as they are free).
+What the garbage collector has not freed yet comes on top: over 150,000 facts and `memory = 200000000`, the process
+grew by 242 MB at most in the 50 hostile queries of `test/sparql_hostile.ml`. Give each query its share of what the
+process has: queries answered at the same time each take theirs. Without `memory`, a step may hold 1,000,000
+solutions, whatever their size, and one past them is refused with the Code `"invalid"`, as it always was.
+
 ## How a query is answered
 
 ![A query's way: its text parsed, translated to SPARQL's algebra, its basic graph patterns asked of Cepheus as questions (one for each choice of the predicates' properties), the operators above them on solution sequences, the answer written in its format](images/sparql-pipeline.svg)
@@ -284,9 +307,12 @@ Mann-Whitney test finds at 5 %).
 - **From a program off the server's machine**, Cesia's `Sparql` answers Code `remote`: SPARQL reads where the
   database is read in the program (a fork, the server's machine); elsewhere, the HTTP endpoint.
 - **Time travel** (`--at-group`) replays the journal from its start: its time grows with the journal.
-- **Each step's answer is held whole** in memory (bounded by `max_rows`); answers are not yet streamed from the
-  engine to the network as they come. A query whose connection closes stops at its next check (its Cepheus questions
+- **Each step's answer is held whole** in memory (bounded by `max_rows`, and by a program's `memory`); answers are not yet
+  streamed from the engine to the network as they come. A query whose connection closes stops at its next check (its Cepheus questions
   look every 10 ms).
+- **A basic graph pattern of more than 512 triples**, in a query with a `timeout` or a `memory`, is read a pattern at a
+  time too, in the order it is written: the planner's time grows with the square of the patterns.
+- **An update's `WHERE`** has no `memory` yet: `SparqlUpdate` is for a program's own text.
 - **Entailment regimes** of SPARQL 1.1 (RDFS, OWL Direct Semantics) are not offered as such: the closure of OWL 2 RL,
   when the database reasons, is what every query sees.
 - **Utilities**: the plan (`--explain`) and the time travel (`--at-group`) are the command's; no function of Cepheus'

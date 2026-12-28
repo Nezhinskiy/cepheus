@@ -134,11 +134,15 @@ and group st (g : group) : alg = match group_parts st g with a, [] -> a | a, fs 
 and group_parts st (g : group) : alg * expr list =
   let filters = ref [] in
   let acc = ref (Bgp []) in
+  (* the variables in scope so far, for the BINDs of the group: each element's added once *)
+  let scope = scope () and binds = List.exists (function Bind _ -> true | _ -> false) g in
+  let join a b = if binds then add_scope scope b; join a b in
   List.iter
     (fun el ->
       match el with
       | Triples tps -> (
         let a = triples st tps in
+        if binds then add_scope scope a;
         (* adjacent triples blocks are one BGP *)
         match !acc, a with
         | Bgp x, Bgp y -> acc := Bgp (x @ y)
@@ -146,13 +150,15 @@ and group_parts st (g : group) : alg * expr list =
         | _ -> acc := join !acc a)
       | Filter e -> filters := where_expr st e :: !filters
       | Optional g -> (
+        let part a = if binds then add_scope scope a; a in
         (* the OPTIONAL group's own FILTERs are the left join's condition; a nested group's stay inside it *)
         match group_parts st g with
-        | a, [] -> acc := Leftjoin (!acc, a, None)
-        | a, f -> acc := Leftjoin (!acc, a, Some (List.fold_left (fun x y -> Eand (x, y)) (List.hd f) (List.tl f))))
+        | a, [] -> acc := Leftjoin (!acc, part a, None)
+        | a, f -> acc := Leftjoin (!acc, part a, Some (List.fold_left (fun x y -> Eand (x, y)) (List.hd f) (List.tl f))))
       | Minus g -> acc := Aminus (!acc, group st g)
       | Bind (e, v) ->
-        if List.mem v (in_scope !acc) then bad "BIND's variable ?%s is in scope already" v;
+        if in_ scope v then bad "BIND's variable ?%s is in scope already" v;
+        add_var scope v;
         acc := Extend (!acc, v, where_expr st e)
       | Group g -> acc := join !acc (group st g)
       | Union gs -> acc := join !acc (List.fold_left (fun a g -> Aunion (a, group st g)) (group st (List.hd gs)) (List.tl gs))
@@ -197,7 +203,8 @@ and modifiers st (q : query) (p : alg) ~(select : (string * expr option) list op
   let p =
     if grouped then begin
       (match select with None when q.form <> Ask && (match q.form with Select _ -> true | _ -> false) -> bad "SELECT * with GROUP BY or an aggregate" | _ -> ());
-      List.iter (fun (_, v) -> match v with Some v when List.mem v (in_scope p) -> bad "GROUP BY's ?%s is in scope already" v | _ -> ()) keys;
+      let scope = scope_of p in
+      List.iter (fun (_, v) -> match v with Some v when in_ scope v -> bad "GROUP BY's ?%s is in scope already" v | _ -> ()) keys;
       Agroup (keys, List.rev !aggs, p)
     end
     else p
@@ -209,19 +216,23 @@ and modifiers st (q : query) (p : alg) ~(select : (string * expr option) list op
     match select with
     | None -> p, None
     | Some l ->
-      let p = ref p and seen = ref [] in
+      (* the scope grows with each expression's variable; a grouped query's expressions read its keys and those seen *)
+      let scope = scope_of p and p = ref p and seen = Hashtbl.create 16 and keyed = Hashtbl.create 16 in
+      List.iter (fun v -> Hashtbl.replace keyed v ()) key_vars;
+      let given v = Hashtbl.mem keyed v || Hashtbl.mem seen v in
       List.iter
         (fun (v, e) ->
           (match e with
            | Some e ->
-             if List.mem v (in_scope !p) || List.mem v !seen then bad "SELECT's ?%s is in scope already" v;
+             if in_ scope v || Hashtbl.mem seen v then bad "SELECT's ?%s is in scope already" v;
              if grouped then
-               List.iter (fun x -> if not (List.mem x key_vars || List.mem x !seen || (String.length x > 4 && String.sub x 0 4 = ".agg")) then bad "?%s is neither grouped nor aggregated" x) (free_vars [] e);
+               List.iter (fun x -> if not (given x || (String.length x > 4 && String.sub x 0 4 = ".agg")) then bad "?%s is neither grouped nor aggregated" x) (free_vars [] e);
+             add_var scope v;
              p := Extend (!p, v, expr st e)
            | None ->
-             if grouped && not (List.mem v key_vars || List.mem v !seen) then bad "?%s is projected but not grouped" v;
-             if List.mem v !seen then bad "?%s is projected twice" v);
-          seen := v :: !seen)
+             if grouped && not (given v) then bad "?%s is projected but not grouped" v;
+             if Hashtbl.mem seen v then bad "?%s is projected twice" v);
+          Hashtbl.replace seen v ())
         l;
       !p, Some (List.map fst l)
   in
@@ -244,7 +255,9 @@ and select_alg st (q : query) : alg * string list =
 and subquery st (q : query) =
   let p, vars = select_alg st q in
   let k = fresh st "" in
-  map_alg (fun v -> if List.mem v vars then v else v ^ "#" ^ k) p
+  let given = Hashtbl.create 16 in
+  List.iter (fun v -> Hashtbl.replace given v ()) vars;
+  map_alg (fun v -> if Hashtbl.mem given v then v else v ^ "#" ^ k) p
 
 (* a query: its algebra, and the variables it gives (SELECT's columns; for the other forms, every variable in scope) *)
 let query (q : query) : alg * string list =

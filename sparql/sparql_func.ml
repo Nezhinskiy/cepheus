@@ -5,11 +5,13 @@
 module S = Sparql_term
 module T = Cepheus_rdf_base.Rdf_term
 module Re = Cepheus.Regex
+module B = Sparql_budget
 
 let err = S.error
 
 (* what a function needs beyond its arguments *)
 type ctx = {
+  b : B.t;  (* the query's time and memory: a function says the bytes of a text before it makes it *)
   resolve : S.t -> S.t;  (* an IRI made by IRI() to its thing, if the view has one *)
   base : string;
   now : S.t;  (* NOW(): one instant a query *)
@@ -39,17 +41,51 @@ let compatible a b =
   if lb <> "" && String.lowercase_ascii la <> String.lowercase_ascii lb then err "incompatible strings";
   x, y
 
-let cps s = fst (Re.decode s)
+(* a text's code points one after the other, with their place from 0; a byte that is no UTF-8 is one *)
+let iter_cps f s =
+  let n = String.length s and i = ref 0 and k = ref 0 in
+  while !i < n do
+    let c, len = Cepheus.Utf8.at s !i in
+    f !k (if c < 0 then Char.code s.[!i] else c);
+    i := !i + len;
+    incr k
+  done
 
-let of_cps a =
-  let b = Buffer.create (Array.length a) in
-  Array.iter (fun c -> T.add_utf8 b c) a;
-  Buffer.contents b
-
-let index_of hay needle =
+(* where [needle] starts in [hay], -1 if nowhere. Past 32 bytes, by Knuth, Morris and Pratt's table (1977): never
+   the product of the two lengths *)
+let index_of b hay needle =
   let n = String.length hay and m = String.length needle in
-  let rec go i = if i + m > n then -1 else if String.sub hay i m = needle then i else go (i + 1) in
-  if m = 0 then 0 else go 0
+  if m = 0 then 0
+  else if m > n then -1
+  else if m <= 32 then begin
+    let c0 = needle.[0] in
+    let rec same i j = j >= m || (String.unsafe_get hay (i + j) = String.unsafe_get needle j && same i (j + 1)) in
+    let rec go i =
+      if i + m > n then -1
+      else
+        match String.index_from_opt hay i c0 with
+        | None -> -1
+        | Some i -> if i + m > n then -1 else if same i 1 then i else go (i + 1)
+    in
+    go 0
+  end
+  else begin
+    B.fits b (8 * (m + 1));
+    let back = Array.make (m + 1) 0 in
+    let k = ref 0 in
+    for i = 1 to m - 1 do
+      while !k > 0 && needle.[i] <> needle.[!k] do k := back.(!k) done;
+      if needle.[i] = needle.[!k] then incr k;
+      back.(i + 1) <- !k
+    done;
+    let j = ref 0 and i = ref 0 in
+    while !j < m && !i < n do
+      while !j > 0 && hay.[!i] <> needle.[!j] do j := back.(!j) done;
+      if hay.[!i] = needle.[!j] then incr j;
+      incr i
+    done;
+    if !j = m then !i - m else -1
+  end
 
 let encode_for_uri s =
   let b = Buffer.create (String.length s * 3) in
@@ -63,22 +99,24 @@ let encode_for_uri s =
 
 (* XPath fn:substring: positions in code points from 1, start and length rounded *)
 let substr s start len =
-  let a = cps s in
-  let n = Array.length a in
   let round x = Float.floor (x +. 0.5) in
   let st = round start in
   let fin = match len with Some l -> st +. round l | None -> infinity in
   if Float.is_nan st || Float.is_nan fin then ""
   else begin
     let b = Buffer.create (String.length s) in
-    for i = 0 to n - 1 do
-      let p = Float.of_int (i + 1) in
-      if p >= st && p < fin then T.add_utf8 b a.(i)
-    done;
+    iter_cps
+      (fun i c ->
+        let p = Float.of_int (i + 1) in
+        if p >= st && p < fin then T.add_utf8 b c)
+      s;
     Buffer.contents b
   end
 
-let case f s = of_cps (Array.map f (cps s))
+let case f s =
+  let b = Buffer.create (String.length s) in
+  iter_cps (fun _ c -> T.add_utf8 b (f c)) s;
+  Buffer.contents b
 
 (* ---- numbers ---- *)
 
@@ -149,11 +187,12 @@ let cast dt (t : S.t) ctx : S.t =
     | (S.Iri _ | S.Thing _) as x -> if dt = S.xsd_string then (match ctx.iri_text x with Some s -> { S.lex = s; dt = S.xsd_string; lang = "" } | None -> err "no cast") else err "an IRI casts only to xsd:string"
     | S.Bnode _ -> err "a blank node casts to nothing"
   in
+  B.long ctx.b t;
   let l = lex_of t in
   let v = S.value_of_lit l in
   let from_string () = l.lang = "" && (l.dt = S.xsd_string) in
   let make lex = S.Lit { lex; dt; lang = "" } in
-  let checked lex = match S.value_of_lit { lex; dt; lang = "" } with S.Vother _ -> err "%S is not a %s" lex dt | _ -> make lex in
+  let checked lex = match S.value_of_lit { lex; dt; lang = "" } with S.Vother _ -> err "%S is not a %s" (if String.length lex > 100 then String.sub lex 0 100 else lex) dt | _ -> make lex in
   if dt = S.xsd_string then
     match v with
     | S.Vnum (S.I n) -> make (string_of_int n)
@@ -227,9 +266,22 @@ let lang_matches tag range =
   if range = "*" then tag <> ""
   else tag = range || (String.length tag > String.length range && String.sub tag 0 (String.length range) = range && tag.[String.length range] = '-')
 
-let regex_of pattern flags = try Re.make ~flags pattern with Re.Bad m -> err "a regular expression: %s" m
+(* a pattern's step takes about 1 us to compile, one found compiled a look *)
+let regex_of b pattern flags =
+  B.work b (1 + (String.length pattern / 16));
+  try Re.make ~flags pattern with Re.Bad m -> err "a regular expression: %s" m
+
+let arg_bytes = function S.Lit l -> String.length l.lex | S.Iri s | S.Bnode s -> String.length s | S.Thing _ -> 0
+
+(* the bytes [n] of a text about to be made: held until the row that made it is done, or as long as it is its value *)
+let text b n = B.hold b (n + 96)
 
 let call ctx name (args : S.t list) : S.t =
+  let b = ctx.b in
+  let size = List.fold_left (fun n t -> n + arg_bytes t) 0 args in
+  B.work b (1 + (size / 256));
+  B.hold b 96;
+  let tick () = B.check b in
   match name, args with
   | "STR", [ t ] -> (
     match t with
@@ -241,15 +293,18 @@ let call ctx name (args : S.t list) : S.t =
   | "DATATYPE", [ S.Lit l ] -> ctx.resolve (S.Iri l.dt)
   | ("IRI" | "URI"), [ t ] -> (
     match t with
-    | S.Lit { lex; dt; lang = "" } when dt = S.xsd_string -> ctx.resolve (S.Iri (T.resolve ~base:ctx.base lex))
+    | S.Lit { lex; dt; lang = "" } when dt = S.xsd_string ->
+      (* cut in its parts, its dots taken out, and put together again *)
+      text b ((4 * (size + String.length ctx.base)) + (48 * String.fold_left (fun n c -> if c = '/' then n + 1 else n) 0 lex));
+      ctx.resolve (S.Iri (T.resolve ~base:ctx.base lex))
     | x when ctx.is_iri x -> x
     | _ -> err "IRI of other than an IRI or a string")
   | "BNODE", [] -> ctx.fresh <- ctx.fresh + 1; S.Bnode ("q" ^ string_of_int ctx.fresh)
   | "BNODE", [ t ] -> (
     let s = simple_arg t in
     match Hashtbl.find_opt ctx.bnodes s with
-    | Some b -> b
-    | None -> ctx.fresh <- ctx.fresh + 1; let b = S.Bnode ("q" ^ string_of_int ctx.fresh) in Hashtbl.replace ctx.bnodes s b; b)
+    | Some x -> x
+    | None -> ctx.fresh <- ctx.fresh + 1; let x = S.Bnode ("q" ^ string_of_int ctx.fresh) in B.keep b (B.entry_bytes + 96 + size); Hashtbl.replace ctx.bnodes s x; x)
   | "RAND", [] -> S.of_num (S.Db (Random.State.float ctx.rand 1.))
   | "ABS", [ t ] -> S.of_num (num_round `Abs (num_arg t))
   | "CEIL", [ t ] -> S.of_num (num_round `Ceil (num_arg t))
@@ -258,28 +313,32 @@ let call ctx name (args : S.t list) : S.t =
   | "CONCAT", l ->
     let parts = List.map string_arg l in
     let langs = List.sort_uniq compare (List.map snd parts) in
+    text b (size + (128 * List.length l));
     let text = String.concat "" (List.map fst parts) in
     (match langs with [ l ] when l <> "" -> S.lit ~lang:l text | _ -> S.str text)
   | "SUBSTR", (t :: start :: len) ->
     let s, _ = string_arg t in
     let f x = S.to_float (num_arg x) in
+    text b (2 * size);
     like t (substr s (f start) (match len with [ l ] -> Some (f l) | _ -> None))
-  | "STRLEN", [ t ] -> let s, _ = string_arg t in S.int (Array.length (cps s))
-  | "UCASE", [ t ] -> let s, _ = string_arg t in like t (case Re.upper s)
-  | "LCASE", [ t ] -> let s, _ = string_arg t in like t (case Re.lower s)
-  | "ENCODE_FOR_URI", [ t ] -> let s, _ = string_arg t in S.str (encode_for_uri s)
-  | "CONTAINS", [ a; b ] -> let x, y = compatible a b in S.bool (index_of x y >= 0)
-  | "STRSTARTS", [ a; b ] -> let x, y = compatible a b in S.bool (String.length y <= String.length x && String.sub x 0 (String.length y) = y)
+  | "STRLEN", [ t ] -> let s, _ = string_arg t in S.int (Re.length s)
+  | "UCASE", [ t ] -> let s, _ = string_arg t in text b (4 * size); like t (case Re.upper s)
+  | "LCASE", [ t ] -> let s, _ = string_arg t in text b (4 * size); like t (case Re.lower s)
+  | "ENCODE_FOR_URI", [ t ] -> let s, _ = string_arg t in text b (6 * size); S.str (encode_for_uri s)
+  | "CONTAINS", [ a; b ] -> let x, y = compatible a b in S.bool (index_of ctx.b x y >= 0)
+  | "STRSTARTS", [ a; b ] -> let x, y = compatible a b in S.bool (String.starts_with ~prefix:y x)
   | "STRENDS", [ a; b ] ->
     let x, y = compatible a b in
-    S.bool (String.length y <= String.length x && String.sub x (String.length x - String.length y) (String.length y) = y)
+    S.bool (String.ends_with ~suffix:y x)
   | "STRBEFORE", [ a; b ] ->
     let x, y = compatible a b in
-    let k = index_of x y in
+    let k = index_of ctx.b x y in
+    text ctx.b size;
     if k < 0 then S.str "" else if y = "" then like a "" else like a (String.sub x 0 k)
   | "STRAFTER", [ a; b ] ->
     let x, y = compatible a b in
-    let k = index_of x y in
+    let k = index_of ctx.b x y in
+    text ctx.b size;
     if k < 0 then S.str "" else like a (String.sub x (k + String.length y) (String.length x - k - String.length y))
   | "YEAR", [ t ] -> let d, _ = dt_arg t in S.int d.year
   | "MONTH", [ t ] -> let d, _ = dt_arg t in S.int d.month
@@ -295,10 +354,10 @@ let call ctx name (args : S.t list) : S.t =
   | "UUID", [] -> ctx.resolve (S.Iri ("urn:uuid:" ^ uuid ctx))
   | "STRUUID", [] -> S.str (uuid ctx)
   | "MD5", [ t ] -> S.str (Sparql_hash.md5 (simple_arg t))
-  | "SHA1", [ t ] -> S.str (Sparql_hash.sha1 (simple_arg t))
-  | "SHA256", [ t ] -> S.str (Sparql_hash.sha256 (simple_arg t))
-  | "SHA384", [ t ] -> S.str (Sparql_hash.sha384 (simple_arg t))
-  | "SHA512", [ t ] -> S.str (Sparql_hash.sha512 (simple_arg t))
+  | "SHA1", [ t ] -> text b (size + 256); S.str (Sparql_hash.sha1 ~tick (simple_arg t))
+  | "SHA256", [ t ] -> text b (size + 256); S.str (Sparql_hash.sha256 ~tick (simple_arg t))
+  | "SHA384", [ t ] -> text b (size + 256); S.str (Sparql_hash.sha384 ~tick (simple_arg t))
+  | "SHA512", [ t ] -> text b (size + 256); S.str (Sparql_hash.sha512 ~tick (simple_arg t))
   | "STRLANG", [ a; b ] ->
     let s = simple_arg a and l = simple_arg b in
     if not (Cepheus_rdf_base.Rdf_kinds.tag_ok l) then err "not a language tag";
@@ -315,12 +374,18 @@ let call ctx name (args : S.t list) : S.t =
     let s, _ = string_arg t in
     let pat = simple_arg p in
     let fl = match flags with [ f ] -> simple_arg f | _ -> "" in
-    S.bool (Re.matches (regex_of pat fl) s)
+    text b (16 * String.length s);
+    let r = regex_of b pat fl in
+    text b (96 * Array.length r.prog);
+    S.bool (Re.matches ~tick r s)
   | "REPLACE", (t :: p :: r :: flags) -> (
     let s, _ = string_arg t in
     let pat = simple_arg p and repl = simple_arg r in
     let fl = match flags with [ f ] -> simple_arg f | _ -> "" in
-    try like t (Re.replace (regex_of pat fl) s repl) with Re.Bad m -> err "REPLACE: %s" m)
+    text b (17 * String.length s);
+    let r = regex_of b pat fl in
+    text b (8 * Re.search_words r);
+    try like t (Re.replace ~tick ~made:(fun n -> B.hold b (3 * n)) r s repl) with Re.Bad m -> err "REPLACE: %s" m)
   | _ -> err "%s does not take these arguments" name
 
 (* a function by IRI: XPath's casts *)

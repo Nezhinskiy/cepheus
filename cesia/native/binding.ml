@@ -3246,6 +3246,12 @@ let sparql_view name d =
   | Some v -> v
   | None -> refuse "remote" "%s reads where the database is read here (a fork, or the server's machine); from elsewhere, the server's SPARQL endpoint over HTTP ([sparql] in its cluster.toml)" name
 
+(* a query's bound on its memory, in bytes *)
+let memory_of ctx name = function
+  | C.Missing -> None
+  | C.Int i when i > 0 -> Some i
+  | v -> C.need ctx name "a memory, a number of bytes above 0" v
+
 let sparql ctx a =
   let name = "cepheus.Sparql" in
   try
@@ -3258,8 +3264,9 @@ let sparql ctx a =
       | v -> C.need ctx name "a map of parameters" v
     in
     let timeout = timeout_of ctx name (if Array.length a > 3 then a.(3) else C.Missing) in
+    let memory = memory_of ctx name (if Array.length a > 4 then a.(4) else C.Missing) in
     let v = sparql_view name d in
-    let opts = { Sq.default_options with timeout } in
+    let opts = { Sq.default_options with timeout; memory } in
     let parsed = try Cepheus_sparql.Sparql_parse.query text with Cepheus_sparql.Sparql_parse.Syntax (l, c, m) -> refuse "syntax" "%d:%d: %s" l c m in
     let q = if params = [] then parsed else { parsed with where = Cepheus_sparql.Sparql_ast.Values (List.map fst params, [ List.map (fun (_, t) -> Some t) params ]) :: parsed.where } in
     match Sq.run_parsed ~opts v q with
@@ -3275,6 +3282,8 @@ let sparql ctx a =
       C.ok ctx (C.list ctx l)
     | Error (Sq.Syntax (l, c, m)) -> refuse "syntax" "%d:%d: %s" l c m
     | Error Sq.Timeout -> refuse "timeout" "the query passed its time"
+    (* a query given a bound and past one: its own Code; without, the Code it always had *)
+    | Error (Sq.Limit _ as e) when memory <> None -> refuse "too_large" "%s" (Sq.error_message e)
     | Error e -> refuse "invalid" "%s" (Sq.error_message e)
   with Refused (code, m) -> failure ctx code m
 
@@ -3342,7 +3351,7 @@ let () =
       "listDatabases", 1, 1, list_databases;
       "write", 4, 4, write; "variables", 1, 1, variables; "find", 3, 4, find; "fork", 2, 3, fork; "close", 1, 1, close;
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "undefine", 2, 2, undefine; "put", 9, 9, put; "read", 5, 5, read;
-      "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
+      "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 5, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
       "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "formulaSteps", 2, 2, formula_steps; "unnamed", 3, 3, unnamed; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why;

@@ -1,7 +1,9 @@
 (* The package cepheus's SPARQL on forks of Empty: an update as one group, the forms of a query and the terms they
    give, typed parameters (and that no value of one can change the query: SPARQL injection), errors as values. *)
 use cesia/cepheus
+use std/list
 use std/result
+use std/text
 use std/value
 
 defn people()
@@ -67,4 +69,25 @@ defn isDeleteWhereRemoves()
   cepheus.SparqlUpdate("DELETE WHERE { ?p <http://example.org/born> ?y }", t)?
   r = cepheus.Sparql("SELECT ?y WHERE { ?p <http://example.org/born> ?y }", t)?
   value.Len(r.Rows) == 0
+end
+
+defn isAQueryWithinItsMemory()
+  t = people()?
+  r = cepheus.Sparql("SELECT ?n WHERE { ?p <http://example.org/name> ?n } ORDER BY ?n", t, timeout = 5, memory = 1000000)?
+  value.Len(r.Rows) == 2
+end
+
+defn isAQueryPastItsMemory()
+  (** A text doubled until it is past the bound: refused before it is made, with a Code that no wrong query has. *)
+  t = people()?
+  twice = text.Join(" ", list.Map(i -> "BIND(CONCAT(?s$i, ?s$i) AS ?s$(i + 1))", 1..40))
+  r = cepheus.Sparql("SELECT (STRLEN(?s41) AS ?n) WHERE { BIND(\"0123456789\" AS ?s1) $twice }", t, timeout = 5, memory = 20000000)
+  r.Error.Code == "too_large"
+end
+
+defn isAProductPastItsMemory()
+  t = people()?
+  many = "SELECT DISTINCT * WHERE { $(text.Join(" ", list.Map(i -> "?a$i ?p$i ?b$i .", 1..12))) }"
+  r = cepheus.Sparql(many, t, timeout = 5, memory = 20000000)
+  r.Error.Code == "too_large"
 end

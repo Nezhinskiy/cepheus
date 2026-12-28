@@ -166,6 +166,31 @@ end
 Ada
 ```
 
+**Une question venue de quelqu'un d'autre.** N'importe quel texte est une requête, et une requête courte peut demander
+toutes les paires de noms. Un programme qui reçoit des requêtes de ses utilisateurs borne chacune : `timeout`, les
+secondes qu'elle peut prendre, et `memory`, les octets qu'elle peut prendre, ceux de sa réponse et de chaque étape
+avant elle. Au-delà de l'un ou de l'autre elle s'arrête aussitôt, un `Err` dont le Code dit lequel : `"timeout"` ou
+`"too_large"`, là où une requête fausse a `"syntax"` ou `"invalid"`.
+
+```cesia norun
+pairs = "SELECT DISTINCT * WHERE { ?a ?p ?x . ?b ?q ?y . ?c ?r ?z . ?d ?s ?t }"
+io.Print(cepheus.Sparql(pairs, test, timeout = 5, memory = 20000).Error.Code)
+```
+
+```text
+too_large
+```
+
+Les octets sont comptés à mesure que les lignes et les textes sont faits, jamais une fois l'étape entière, et un texte
+compte pour sa taille (`CONCAT`, `REPLACE`, `GROUP_CONCAT`…) : rien n'est construit pour être refusé. Ce sont ceux des
+blocs de la réponse en mémoire, pas une mesure du process : quoi qu'il tourne à côté, la même requête sur les mêmes
+faits a la même issue, sauf à un centième de sa borne (les domains du moteur se partagent une grande question selon
+qu'ils sont libres). Ce que le garbage collector (ce qui rend la mémoire inutilisée) n'a pas encore libéré s'y ajoute :
+sur 150 000 faits et `memory = 200000000`, le process a grandi de 242 Mo au plus avec les 50 requêtes hostiles de
+`test/sparql_hostile.ml`. Donnez à chaque requête sa part de ce que le process a : des requêtes répondues en même temps
+prennent chacune la leur. Sans `memory`, une étape peut tenir 1 000 000 solutions, quelle que soit leur taille, et une
+étape au-delà est refusée avec le Code `"invalid"`, comme avant.
+
 ## Comment une requête reçoit sa réponse
 
 ![Le chemin d'une requête : son texte parsé, traduit dans l'algèbre de SPARQL, ses basic graph patterns demandés à Cepheus comme des questions (une pour chaque choix des propriétés des prédicats), les opérateurs au-dessus d'eux sur des suites de solutions, la réponse écrite dans son format](images/sparql-pipeline.svg)

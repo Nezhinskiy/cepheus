@@ -25,11 +25,12 @@ let out32 hs =
   Array.iter (fun h -> for i = 3 downto 0 do Buffer.add_char b (Char.chr ((h lsr (8 * i)) land 0xFF)) done) hs;
   Buffer.contents b
 
-let sha1 s =
+let sha1 ?(tick = ignore) s =
   let b = pad s 64 8 in
   let h = [| 0x67452301; 0xEFCDAB89; 0x98BADCFE; 0x10325476; 0xC3D2E1F0 |] in
   let w = Array.make 80 0 in
   for blk = 0 to (Bytes.length b / 64) - 1 do
+    if blk land 1023 = 1023 then tick ();
     for t = 0 to 15 do w.(t) <- get32 b ((blk * 64) + (4 * t)) done;
     for t = 16 to 79 do w.(t) <- rotl (w.(t - 3) lxor w.(t - 8) lxor w.(t - 14) lxor w.(t - 16)) 1 done;
     let a = ref h.(0) and bb = ref h.(1) and c = ref h.(2) and d = ref h.(3) and e = ref h.(4) in
@@ -57,11 +58,12 @@ let k256 =
      0x2748774c; 0x34b0bcb5; 0x391c0cb3; 0x4ed8aa4a; 0x5b9cca4f; 0x682e6ff3; 0x748f82ee; 0x78a5636f; 0x84c87814; 0x8cc70208;
      0x90befffa; 0xa4506ceb; 0xbef9a3f7; 0xc67178f2 |]
 
-let sha256 s =
+let sha256 ?(tick = ignore) s =
   let b = pad s 64 8 in
   let h = [| 0x6a09e667; 0xbb67ae85; 0x3c6ef372; 0xa54ff53a; 0x510e527f; 0x9b05688c; 0x1f83d9ab; 0x5be0cd19 |] in
   let w = Array.make 64 0 in
   for blk = 0 to (Bytes.length b / 64) - 1 do
+    if blk land 1023 = 1023 then tick ();
     for t = 0 to 15 do w.(t) <- get32 b ((blk * 64) + (4 * t)) done;
     for t = 16 to 63 do
       let s0 = rotr w.(t - 15) 7 lxor rotr w.(t - 15) 18 lxor (w.(t - 15) lsr 3) in
@@ -100,7 +102,7 @@ let k512 =
        "0x28db77f523047d84"; "0x32caab7b40c72493"; "0x3c9ebe0a15c9bebc"; "0x431d67c49c100d4c"; "0x4cc5d4becb3e42b6"; "0x597f299cfc657e2a";
        "0x5fcb6fab3ad6faec"; "0x6c44198c4a475817" |]
 
-let sha512_gen iv outwords s =
+let sha512_gen iv outwords ?(tick = ignore) s =
   let b = pad s 128 16 in
   let open Int64 in
   let h = Array.map of_string iv in
@@ -108,6 +110,7 @@ let sha512_gen iv outwords s =
   let rotr x k = logor (shift_right_logical x k) (shift_left x (64 - k)) in
   let get64 o = let r = ref 0L in for i = 0 to 7 do r := logor (shift_left !r 8) (of_int (Char.code (Bytes.get b (o + i)))) done; !r in
   for blk = 0 to (Bytes.length b / 128) - 1 do
+    if blk land 1023 = 1023 then tick ();
     for t = 0 to 15 do w.(t) <- get64 ((blk * 128) + (8 * t)) done;
     for t = 16 to 79 do
       let s0 = logxor (logxor (rotr w.(t - 15) 1) (rotr w.(t - 15) 8)) (shift_right_logical w.(t - 15) 7) in

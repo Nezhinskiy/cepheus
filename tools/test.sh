@@ -138,6 +138,8 @@ step 1 sh test/rdf_docs.sh "$tmp/cepheus-rdf-docs"
 rm -rf "$tmp/cepheus-rdf-docs"
 # SPARQL: its threats (test/sparql_unit.ml), the protocol on a real server with curl (test/sparql_http.sh)
 step 1 $b/sparql_unit.exe
+# queries made to exhaust the program, each within its time and its memory (test/sparql_hostile.ml)
+step 1 $b/sparql_hostile.exe
 rm -rf "$tmp/cepheus-sparql-http"
 step 1 sh test/sparql_http.sh "$tmp/cepheus-sparql-http"
 rm -rf "$tmp/cepheus-sparql-http"

@@ -11,6 +11,7 @@ module Store = Cepheus.Store
 module Schema = Cepheus.Schema
 module Query = Cepheus.Query
 module Value = Cepheus.Value
+module B = Sparql_budget
 
 type view = Cepheus.view
 type value = Value.t = Int of int | Float of float | Bool of bool | Text of string | Date of int | Money of int | Link of int
@@ -21,20 +22,56 @@ let property = M.property
 
 (* more rows than a step may hold ([max_rows]): the question stops at once, its rows never all made *)
 exception Too_many_rows of int
+exception Too_many_bytes
 
-(* a question's rows (as Cepheus.find): its stop by the deadline, at most [cap] rows a domain of the engine *)
-let rows_capped ?stop ~cap (v : view) (q : Query.t) =
+(* what one domain of the engine made of a question: its rows not yet told to the others, with their bytes; and the last
+   row's words with their terms: a variable whose word is the last row's has its term, not another copy of its text *)
+type 'c part = { mutable fresh : int; mutable bytes : int; mutable first : bool; words : int array; cells : 'c option array }
+
+(* a question's rows, each made by [row] from its cells (None: no row) as the engine finds it, on whatever domain does:
+   [cell i x], the value x of the variable i (None: no row holds it) and its bytes; [size], the bytes of a row beside
+   its cells. At most [cap] rows and [room] bytes, every domain's counted together each 256 rows or 64 KiB of a domain.
+   The rows, their number with those left out, their bytes. *)
+let rows_made ?stop ~cap ~room (v : view) (q : Query.t) ~(cell : int -> value -> ('c * int) option) ~size ~(row : 'c option array -> 'a) =
   match Query.compile v q with
-  | exception Query.No_answer -> []
+  | exception Query.No_answer -> [], 0, 0
   | ty, _, _, _ ->
-    let n, rows =
-      Query.fold ?stop v q
-        ~init:(fun () -> 0, [])
-        ~merge:(fun (na, a) (nb, b) -> na + nb, b @ a)
-        ~step:(fun (n, acc) env -> if n >= cap then raise (Too_many_rows cap); n + 1, Array.mapi (fun i w -> Store.value v ty.(i) w) env :: acc)
+    let rows = Atomic.make 0 and bytes = Atomic.make 0 in
+    let tell p =
+      let n = Atomic.fetch_and_add rows p.fresh + p.fresh and b = Atomic.fetch_and_add bytes p.bytes + p.bytes in
+      p.fresh <- 0;
+      p.bytes <- 0;
+      if n > cap then raise (Too_many_rows cap);
+      if b > room then raise Too_many_bytes
     in
-    if n > cap then raise (Too_many_rows cap);
-    List.rev rows
+    let step (p, acc) env =
+      if p.fresh >= 256 || p.bytes >= 65_536 then tell p;
+      let whole = ref true in
+      for i = 0 to q.vars - 1 do
+        let w = Array.unsafe_get env i in
+        if p.words.(i) <> w || p.first then begin
+          p.words.(i) <- w;
+          p.cells.(i) <- (match cell i (Store.value v ty.(i) w) with Some (c, n) -> p.bytes <- p.bytes + n; Some c | None -> None)
+        end;
+        match p.cells.(i) with None -> whole := false | Some _ -> ()
+      done;
+      p.first <- false;
+      p.fresh <- p.fresh + 1;
+      p, if !whole then (p.bytes <- p.bytes + size; row p.cells :: acc) else acc
+    in
+    let p, l =
+      Query.fold ?stop v q
+        ~init:(fun () -> { fresh = 0; bytes = 0; first = true; words = Array.make q.vars min_int; cells = Array.make q.vars None }, [])
+        ~merge:(fun (pa, a) (pb, b) -> tell pb; pa, b @ a)
+        ~step
+    in
+    tell p;
+    List.rev l, Atomic.get rows, Atomic.get bytes
+
+(* the question's rows as their values (as Cepheus.find): their stop by the deadline, at most [cap] of them *)
+let rows_capped ?stop ~cap (v : view) (q : Query.t) =
+  let rows, _, _ = rows_made ?stop ~cap ~room:max_int v q ~cell:(fun _ x -> Some (x, 0)) ~size:0 ~row:(Array.map Option.get) in
+  rows
 
 let find ?timeout ?(cap = max_int) ?(gone = fun () -> false) (v : view) (q : Query.t) =
   let stop = match timeout with Some t -> Some (Query.stop ~gone t) | None -> Some (Query.stop ~gone 0.) in
@@ -44,7 +81,7 @@ let find ?timeout ?(cap = max_int) ?(gone = fun () -> false) (v : view) (q : Que
   | Query.Bad m -> Error (`Failed m)
   | Cepheus.Pages.Unreadable m -> Error (`Failed m)
 
-exception Timeout
+exception Timeout = B.Timeout
 
 (* a property of the dataset: its predicate's IRI, the kind of its objects, its graph (None: the default graph) *)
 type prop = { id : int; pred : string; kind : M.okind; graph : string option }
@@ -65,21 +102,16 @@ type t = {
   iris : (string, int option) Hashtbl.t;  (* IRI -> thing, looked up once *)
   names : (int, S.t) Hashtbl.t;  (* thing -> Iri or Bnode, for output *)
   graph_prop : int option;  (* rdf/graph: a CREATEd graph's mark *)
-  timeout : float option;
-  deadline : float;  (* Unix time past which the query stops *)
-  gone : unit -> bool;  (* its asker is gone (a connection closed): the query stops *)
-  mutable looks : int;
+  b : B.t;  (* the query's time and memory *)
   graph_ok : string -> bool;  (* rights: a named graph the reader may read (any other is no graph to it) *)
   max_rows : int;  (* the rows a question of a basic graph pattern may give *)
+  mutable named : string list option;  (* the named graphs that hold a fact, once listed: the view does not change *)
 }
 
 (* the query stops past its deadline, or once its asker is gone (looked at once every 64 checks) *)
-exception Cancelled
+exception Cancelled = B.Cancelled
 
-let check_time d =
-  if d.deadline < infinity && Unix.gettimeofday () > d.deadline then raise Timeout;
-  d.looks <- d.looks + 1;
-  if d.looks land 63 = 0 && d.gone () then raise Cancelled
+let check_time d = B.check d.b
 
 (* the vocabulary of the mapping, read from a view (no write: a database that never loaded RDF has none) *)
 let vocab_of_view (v : view) : M.vocab option =
@@ -163,12 +195,13 @@ let filtered (s : schema) read =
     (List.rev props);
   { props; by_key; by_graph; of_id; graphs = List.filter (fun g -> Hashtbl.mem by_graph (Some g)) s.graphs }
 
-let make ?timeout ?read ?(graph_ok = fun _ -> true) ?(max_rows = 1_000_000) ?(gone = fun () -> false) (v : view) =
+let make ?timeout ?read ?(graph_ok = fun _ -> true) ?(max_rows = 1_000_000) ?memory ?(gone = fun () -> false) (v : view) =
   let vo = vocab_of_view v in
-  let deadline = match timeout with Some s -> Unix.gettimeofday () +. s | None -> infinity in
+  let deadline = Option.map (fun s -> Unix.gettimeofday () +. s) timeout in
   let sch = match read with Some f -> filtered (schema_of v vo) f | None -> schema_of v vo in
   { view = v; vo; sch; internal = internal_of v vo; iris = Hashtbl.create 64; names = Hashtbl.create 256;
-    graph_prop = property v "rdf/graph"; timeout; deadline; graph_ok; max_rows; gone; looks = 0 }
+    graph_prop = property v "rdf/graph"; graph_ok; max_rows;
+    b = B.make ?most:memory ?deadline ~gone (); named = None }
 
 (* ---- terms and things ---- *)
 
@@ -179,6 +212,7 @@ let thing_of_iri d iri =
     let r = match d.vo with Some vo -> M.thing_of d.view vo iri | None -> None in
     let r = match r with Some t when Hashtbl.mem d.internal t -> None | r -> r in
     if Hashtbl.length d.iris > 100_000 then Hashtbl.reset d.iris;
+    B.keep d.b (B.entry_bytes + B.text_bytes iri);
     Hashtbl.replace d.iris iri r;
     r
 
@@ -196,6 +230,7 @@ let name d t =
       | None -> S.Bnode ("b" ^ string_of_int t)
     in
     if Hashtbl.length d.names > 1_000_000 then Hashtbl.reset d.names;
+    B.keep d.b (B.entry_bytes + B.term_bytes x);
     Hashtbl.replace d.names t x;
     x
 
@@ -256,7 +291,7 @@ let key_of_term d (t : S.t) : gkey option =
   | _ -> None
 
 (* the named graphs: those that hold a property with a fact, and those CREATEd *)
-let named_graphs d =
+let list_named d =
   let created =
     match d.graph_prop, d.vo with
     | Some gp, Some vo -> (
@@ -267,10 +302,21 @@ let named_graphs d =
   in
   let has_fact g =
     List.exists
-      (fun pr -> match find d.view { vars = 2; where = [ { e = Var 0; p = pr.id; v = Var 1 } ]; ranges = [] } with Ok (_ :: _) -> true | _ -> false)
+      (fun pr ->
+        check_time d;
+        (* stopped at its first row *)
+        match find ~cap:0 d.view { vars = 2; where = [ { e = Var 0; p = pr.id; v = Var 1 } ]; ranges = [] } with exception Too_many_rows _ -> true | _ -> false)
       (Option.value (Hashtbl.find_opt d.sch.by_graph (Some g)) ~default:[])
   in
   List.filter d.graph_ok (List.sort_uniq compare (created @ List.filter has_fact d.sch.graphs))
+
+let named_graphs d =
+  match d.named with
+  | Some l -> l
+  | None ->
+    let l = list_named d in
+    d.named <- Some l;
+    l
 
 let graph_exists d g = List.mem g (named_graphs d)
 
@@ -281,13 +327,22 @@ let props_in d (g : gkey) = Option.value (Hashtbl.find_opt d.sch.by_graph g) ~de
 
 let pred_term d pred = resolve d (S.Iri pred)
 
-let rows_of_find d q =
+(* the rows of a question of the query, made as [rows_made] does, within what is left of its time and its memory;
+   their bytes are held, and given back by the one who drops them *)
+let ask d q ~cell ~size ~row =
   check_time d;
-  match find ?timeout:(Option.map (fun _ -> Float.max 0.001 (d.deadline -. Unix.gettimeofday ())) d.timeout) ~cap:d.max_rows ~gone:d.gone d.view q with
-  | Ok rows -> rows
-  | Error `Timeout -> raise Timeout
-  | Error `Cancelled -> raise Cancelled
-  | Error (`Failed m) -> failwith m
+  let b = d.b in
+  let seconds = if b.deadline < infinity then Float.max 0.001 (b.deadline -. Unix.gettimeofday ()) else 0. in
+  let room = if B.bounded b then b.most - b.held - b.kept else max_int in
+  match rows_made ~stop:(Query.stop ~gone:b.gone seconds) ~cap:d.max_rows ~room d.view q ~cell ~size ~row with
+  | rows, n, bytes -> B.hold b bytes; rows, n, bytes
+  | exception Query.Timeout _ -> raise Timeout
+  | exception Query.Cancelled -> raise Cancelled
+  | exception Query.Bad m -> failwith m
+  | exception Cepheus.Pages.Unreadable m -> failwith m
+  | exception Too_many_bytes -> B.past b
+
+let with_bytes = function Some t -> Some (t, B.term_bytes t) | None -> None
 
 (* every triple (s, p, o) of the graphs that matches the given parts *)
 let triples d (gs : gkey list) ?s ?p ?o (f : S.t -> S.t -> S.t -> unit) =
@@ -299,14 +354,16 @@ let triples d (gs : gkey list) ?s ?p ?o (f : S.t -> S.t -> S.t -> unit) =
       | Some pt -> (match iri_of d pt with Some pred -> List.concat_map (fun g -> props_of d g pred) gs | None -> [])
     in
     let props = match o with Some ot -> (match kind_of_term ot with Some k -> List.filter (fun pr -> pr.kind = k) props | None -> []) | None -> props in
-    let seen = if List.length gs > 1 then Some (Hashtbl.create 64) else None in
+    let seen = if List.length gs > 1 then Some (Hashtbl.create 64) else None and seen_bytes = ref 0 in
     let emit st pt ot =
+      B.work d.b 1;
       match seen with
-      | Some h -> if not (Hashtbl.mem h (st, pt, ot)) then (Hashtbl.replace h (st, pt, ot) (); f st pt ot)
+      | Some h -> if not (Hashtbl.mem h (st, pt, ot)) then (let n = B.entry_bytes + 32 + B.term_bytes ot in B.hold d.b n; seen_bytes := !seen_bytes + n; Hashtbl.replace h (st, pt, ot) (); f st pt ot)
       | None -> f st pt ot
     in
     List.iter
       (fun pr ->
+        B.work d.b 1;
         let pt = match p with Some pt -> pt | None -> pred_term d pr.pred in
         match s, o with
         | `Thing x, Some ot -> (
@@ -320,14 +377,16 @@ let triples d (gs : gkey list) ?s ?p ?o (f : S.t -> S.t -> S.t -> unit) =
           | Some v -> List.iter (fun x -> if not (Hashtbl.mem d.internal x) then emit (S.Thing x) pt ot) (things d.view pr.id v)
           | None -> ())
         | _, None ->
-          let rows = rows_of_find d { vars = 2; where = [ { e = Var 0; p = pr.id; v = Var 1 } ]; ranges = [] } in
-          List.iter
-            (fun r ->
-              match r.(0) with
-              | Link x when not (Hashtbl.mem d.internal x) -> (match term_of_value d pr.kind r.(1) with Some ot -> emit (S.Thing x) pt ot | None -> ())
-              | _ -> ())
-            rows)
-      props
+          let rows, _, bytes =
+            ask d { vars = 2; where = [ { e = Var 0; p = pr.id; v = Var 1 } ]; ranges = [] }
+              ~cell:(fun i x -> with_bytes (term_of_value d (if i = 0 then M.Link else pr.kind) x))
+              ~size:B.pair_bytes
+              ~row:(fun c -> Option.get c.(0), Option.get c.(1))
+          in
+          List.iter (fun (s, ot) -> emit s pt ot) rows;
+          d.b.held <- d.b.held - bytes)
+      props;
+    d.b.held <- d.b.held - !seen_bytes
   end
 
 (* ---- a basic graph pattern: Cepheus questions ---- *)
@@ -342,6 +401,7 @@ type vkind = Kany | Kthing | Klit of M.okind
 
 (* the solutions of the patterns, over [nv] variables (each solution an array, unbound None), in the graphs [gs] *)
 let max_combinations = ref 256
+let max_planned = ref 512
 
 (* EXPLAIN: told each Cepheus question a basic graph pattern asks, with its rows (the command's --explain) *)
 let explain : (string -> unit) option ref = ref None
@@ -383,6 +443,9 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
     in
     if List.exists (fun (_, l) -> l = []) cands then []
     else begin
+      (* the engine plans a question in the square of its patterns, and looks at no clock before its first candidate:
+         past [max_planned], a query that is bounded reads its patterns one at a time instead *)
+      let long = List.compare_length_with pats !max_planned > 0 && (B.bounded d.b || d.b.deadline < infinity) in
       (* the choices of a property for each pattern whose variables agree on their kinds *)
       let kinds = Array.make nv Kany in
       let combos = ref [] and count = ref 0 in
@@ -394,7 +457,13 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
         | Kany, _ -> kinds.(x) <- k; true
         | a, b -> a = b
       in
-      let rec choose acc = function
+      (* the choices tried, those that agree on nothing too: past a bound, as past that of the choices kept *)
+      let tried = ref 0 in
+      let rec choose acc l =
+        incr tried;
+        B.work d.b (1 + (nv / 64));
+        if !tried > 1_000_000 then raise Exit;
+        match l with
         | [] ->
           incr count;
           if !count > !max_combinations then raise Exit;
@@ -413,7 +482,8 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
       in
       (* variables that var-predicate patterns put in a subject's place are things *)
       List.iter (fun pt -> match pt.ps with V x -> kinds.(x) <- Kthing | _ -> ()) var_pred;
-      let overflow = (try choose [] cands; false with Exit -> true) in
+      let overflow = long || (try choose [] cands; false with Exit -> true) in
+      let empty_row () = B.hold d.b (B.row_bytes nv); [ Array.make nv None ] in
       let core =
         if overflow then None
         else
@@ -442,68 +512,56 @@ let bgp ?(langs = []) d (gs : gkey list) nv (pats : pat list) : S.t option array
                  in
                  let ground_ok () = List.for_all (fun (a, p, x) -> List.exists (fun y -> Value.equal x y) (values d.view a p)) !ground in
                  if (not !ok) || not (ground_ok ()) then []
-                 else if where = [] then [ Array.make nv None ]
+                 else if where = [] then empty_row ()
                  else begin
                    let t0 = if !explain = None then 0. else Unix.gettimeofday () in
-                   let rows = rows_of_find d { vars = !n; where; ranges = [] } in
-                   explain_question d { vars = !n; where; ranges = [] } (List.length rows) ~ms:((Unix.gettimeofday () -. t0) *. 1000.);
                    let back = Array.make !n (-1) in
                    Array.iteri (fun x l -> if l >= 0 then back.(l) <- x) local;
-                   List.filter_map
-                     (fun (r : Value.t array) ->
-                       let sol = Array.make nv None in
-                       let good = ref true in
-                       Array.iteri
-                         (fun l x ->
-                           if !good then
-                             let kind = match kinds.(x) with Klit k -> k | _ -> M.Link in
-                             match term_of_value d kind r.(l) with Some t -> sol.(x) <- Some t | None -> good := false)
-                         back;
-                       if !good then Some sol else None)
-                     rows
+                   let back_kind = Array.map (fun x -> match kinds.(x) with Klit k -> k | _ -> M.Link) back in
+                   let rows, made, _ =
+                     ask d { vars = !n; where; ranges = [] }
+                       ~cell:(fun l x -> with_bytes (term_of_value d back_kind.(l) x))
+                       ~size:(B.row_bytes nv)
+                       ~row:(fun cells ->
+                         let sol = Array.make nv None in
+                         Array.iteri (fun l x -> sol.(x) <- cells.(l)) back;
+                         sol)
+                   in
+                   explain_question d { vars = !n; where; ranges = [] } made ~ms:((Unix.gettimeofday () -. t0) *. 1000.);
+                   rows
                  end)
                !combos)
       in
+      (* a pattern joined to the solutions so far, by index lookups from each *)
+      let look_up sols pt =
+        check_time d;
+        let out = ref [] in
+        List.iter
+          (fun sol ->
+            let get = function V x -> sol.(x) | C t -> Some t in
+            triples d gs ?s:(get pt.ps) ?p:(get pt.pp) ?o:(get pt.po) (fun s p o ->
+                let r = Array.copy sol in
+                let ok = ref true and bytes = ref (B.row_bytes nv) in
+                let bind pl t =
+                  match pl with
+                  | V x -> (match r.(x) with None -> r.(x) <- Some t; bytes := !bytes + B.term_bytes t | Some u -> if u <> t then ok := false)
+                  | C _ -> ()
+                in
+                bind pt.ps s; bind pt.pp p; bind pt.po o;
+                if !ok then (B.hold d.b !bytes; out := r :: !out)))
+          sols;
+        (* the solutions before it are dropped, their terms are in the new ones *)
+        d.b.held <- d.b.held - (List.length sols * B.row_bytes nv);
+        List.rev !out
+      in
       let core =
         match core with
-        | Some l -> if List.length gs > 1 then List.sort_uniq compare l else l
+        | Some l -> if List.length gs > 1 then List.sort_uniq (fun a b -> B.work d.b 1; compare a b) l else l
         | None ->
           (* too many choices: the patterns one at a time, by index lookups *)
-          let sols = ref [ Array.make nv None ] in
-          List.iter
-            (fun (pt, _) ->
-              sols :=
-                List.concat_map
-                  (fun sol ->
-                    let get = function V x -> sol.(x) | C t -> Some t in
-                    let out = ref [] in
-                    triples d gs ?s:(get pt.ps) ?p:(get pt.pp) ?o:(get pt.po) (fun s p o ->
-                        let r = Array.copy sol in
-                        let ok = ref true in
-                        let bind pl t = match pl with V x -> (match r.(x) with None -> r.(x) <- Some t | Some u -> if u <> t then ok := false) | C _ -> () in
-                        bind pt.ps s; bind pt.pp p; bind pt.po o;
-                        if !ok then out := r :: !out);
-                    List.rev !out)
-                  !sols)
-            cands;
-          !sols
+          List.fold_left look_up (empty_row ()) (List.map fst cands)
       in
       (* the patterns of a variable predicate, by index lookups from each solution *)
-      List.fold_left
-        (fun sols pt ->
-          check_time d;
-          List.concat_map
-            (fun sol ->
-              let get = function V x -> sol.(x) | C t -> Some t in
-              let out = ref [] in
-              triples d gs ?s:(get pt.ps) ?p:(get pt.pp) ?o:(get pt.po) (fun s p o ->
-                  let r = Array.copy sol in
-                  let ok = ref true in
-                  let bind pl t = match pl with V x -> (match r.(x) with None -> r.(x) <- Some t | Some u -> if u <> t then ok := false) | C _ -> () in
-                  bind pt.ps s; bind pt.pp p; bind pt.po o;
-                  if !ok then out := r :: !out);
-              List.rev !out)
-            sols)
-        core var_pred
+      List.fold_left look_up core var_pred
     end
   end

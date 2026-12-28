@@ -5,6 +5,7 @@ open Sparql_ast
 module S = Sparql_term
 module D = Sparql_data
 module E = Sparql_eval
+module B = Sparql_budget
 
 type answer = Rows of Sparql_results.rows | Bool of bool | Graph of (S.t * S.t * S.t) list
 
@@ -27,6 +28,7 @@ let error_message = function
 type options = {
   base : string;
   timeout : float option;
+  memory : int option;  (* the bytes the query may take, its answer's and the steps' before it (None: no bound but [limits]) *)
   limits : E.limits;
   service : E.service option;
   default_graphs : string list option;  (* the protocol's default-graph-uri: overrides FROM *)
@@ -38,16 +40,18 @@ type options = {
 }
 
 let default_options =
-  { base = ""; timeout = None; limits = E.default_limits; service = None; default_graphs = None; named_graphs = None; may_read_graph = (fun _ -> true);
+  { base = ""; timeout = None; memory = None; limits = E.default_limits; service = None; default_graphs = None; named_graphs = None; may_read_graph = (fun _ -> true);
     may_read_prop = None; gone = (fun () -> false); prefixes = [] }
 
-(* ---- every variable of an algebra, numbered ---- *)
+(* ---- every variable of an algebra, numbered; and the number of its patterns and expressions ---- *)
 
 let collect (a : alg) =
-  let h = Hashtbl.create 32 and n = ref 0 in
+  let h = Hashtbl.create 32 and n = ref 0 and nodes = ref 0 in
   let add v = if not (Hashtbl.mem h v) then (Hashtbl.replace h v !n; incr n) in
   let node = function Var v -> add v | Blank l -> add ("_:" ^ l) | Const _ -> () in
-  let rec expr = function
+  let rec expr e =
+    incr nodes;
+    match e with
     | Evar v -> add v
     | Econst _ | Eexists _ -> ()
     | Eor (a, b) | Eand (a, b) | Ecmp (_, a, b) | Earith (_, a, b) -> expr a; expr b
@@ -56,8 +60,10 @@ let collect (a : alg) =
     | Ecall (_, l) | Efunc (_, l) -> List.iter expr l
     | Eagg (_, _, a, _) -> Option.iter expr a
     | Xexists (_, a) -> alg a
-  and alg = function
-    | Bgp ts -> List.iter (fun (t : triple) -> node t.s; node t.p; node t.o) ts
+  and alg a =
+    incr nodes;
+    match a with
+    | Bgp ts -> nodes := !nodes + List.length ts; List.iter (fun (t : triple) -> node t.s; node t.p; node t.o) ts
     | Path (s, _, o) -> node s; node o
     | Join (a, b) | Aunion (a, b) | Aminus (a, b) -> alg a; alg b
     | Leftjoin (a, b, e) -> alg a; alg b; Option.iter expr e
@@ -72,10 +78,12 @@ let collect (a : alg) =
     | Orderby (a, l) -> alg a; List.iter (fun (_, e) -> expr e) l
   in
   alg a;
-  h, !n
+  h, !n, !nodes
 
 let make_env (opts : options) (d : D.t) (a : alg) ~from ~from_named =
-  let vars, nv = collect a in
+  let vars, nv, nodes = collect a in
+  (* the query itself, read, translated and compiled: a node about 200 bytes *)
+  B.keep d.b (200 * nodes);
   let default = match opts.default_graphs with Some l -> l | None -> from in
   let named = match opts.named_graphs with Some l -> Some l | None -> if from_named <> [] then Some from_named else if from <> [] then Some [] else None in
   (* FROM NAMED alone: the default graph is empty *)
@@ -83,7 +91,7 @@ let make_env (opts : options) (d : D.t) (a : alg) ~from ~from_named =
   let default_keys = List.filter opts.may_read_graph default_keys in
   let named = match named with Some l -> Some (List.filter (fun g -> opts.may_read_graph (Some g)) l) | None -> None in
   let fctx =
-    { Sparql_func.resolve = D.resolve d; base = opts.base;
+    { Sparql_func.b = d.b; resolve = D.resolve d; base = opts.base;
       now = S.Lit { lex = (let t = Unix.gettimeofday () in let ms = int_of_float (t *. 1000.) in Cepheus_rdf_base.Rdf_kinds.date_text ~time:true ms "Z"); dt = S.xsd_date_time; lang = "" };
       bnodes = Hashtbl.create 8; fresh = 0; is_iri = D.is_iri d; is_blank = D.is_blank d; iri_text = D.iri_of d; rand = Random.State.make_self_init () }
   in
@@ -99,7 +107,13 @@ let make_env (opts : options) (d : D.t) (a : alg) ~from ~from_named =
 
 let rows_of env vars (sols : E.sol list) =
   let idx = List.map (fun v -> match Hashtbl.find_opt env.E.vars v with Some i -> i | None -> -1) vars in
-  { Sparql_results.vars; rows = List.map (fun s -> List.map (fun i -> if i < 0 then None else Option.map (D.out env.d) s.(i)) idx) sols }
+  let b = env.d.b in
+  (* a row, and what a program makes of it: Cesia's client a record and a value a term, beside the solutions *)
+  let size = 96 + (104 * List.length idx) in
+  { Sparql_results.vars; rows = List.map (fun s -> B.hold b size; B.work b (1 + (List.length idx / 16)); List.map (fun i -> if i < 0 then None else Option.map (D.out env.d) s.(i)) idx) sols }
+
+(* a triple of an answer, its line in a table, and what a program makes of it *)
+let triple_bytes = 72 + B.entry_bytes + 160
 
 let instantiate env (template : triple list) (sols : E.sol list) =
   let seen = Hashtbl.create 256 and out = ref [] in
@@ -108,14 +122,15 @@ let instantiate env (template : triple list) (sols : E.sol list) =
       let term = function
         | Var v -> (match Hashtbl.find_opt env.E.vars v with Some i -> Option.map (D.out env.d) s.(i) | None -> None)
         | Const t -> Some t
-        | Blank l -> Some (S.Bnode (Printf.sprintf "%s_%d" l k))
+        | Blank l -> B.hold env.E.d.b (64 + String.length l); Some (S.Bnode (Printf.sprintf "%s_%d" l k))
       in
       List.iter
         (fun (t : triple) ->
           match term t.s, term t.p, term t.o with
           | Some (S.Iri _ | S.Bnode _ as a), Some (S.Iri _ as b), Some c ->
             let tr = a, b, c in
-            if not (Hashtbl.mem seen tr) then (Hashtbl.replace seen tr (); out := tr :: !out)
+            B.work env.d.b 1;
+            if not (Hashtbl.mem seen tr) then (B.hold env.d.b triple_bytes; Hashtbl.replace seen tr (); out := tr :: !out)
           | _ -> ())
         template)
     sols;
@@ -132,6 +147,7 @@ let describe env (what : S.t list) =
     if not (Hashtbl.mem seen r) then begin
       Hashtbl.replace seen r ();
       D.triples d env.E.ds.default ~s:r (fun s p o ->
+          B.hold d.b (triple_bytes + B.term_bytes o);
           out := (D.out d s, D.out d p, D.out d o) :: !out;
           if D.is_blank d o then Queue.add o todo)
     end
@@ -146,7 +162,7 @@ let rec run ?(opts = default_options) (v : Cepheus.view) (text : string) : (answ
 and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answer, error) result =
   try
     let a, vars = Sparql_alg.query q in
-    let d = D.make ?timeout:opts.timeout ?read:opts.may_read_prop ~graph_ok:(fun g -> opts.may_read_graph (Some g)) ~max_rows:opts.limits.max_rows ~gone:opts.gone v in
+    let d = D.make ?timeout:opts.timeout ?memory:opts.memory ?read:opts.may_read_prop ~graph_ok:(fun g -> opts.may_read_graph (Some g)) ~max_rows:opts.limits.max_rows ~gone:opts.gone v in
     let env = make_env { opts with base = (if q.qbase <> "" then q.qbase else opts.base) } d a ~from:q.from ~from_named:q.from_named in
     let sols = E.eval env env.ds.default a in
     match q.form with
@@ -171,7 +187,7 @@ and run_parsed ?(opts = default_options) (v : Cepheus.view) (q : query) : (answe
   | Sparql_alg.Bad m -> Error (Refused m)
   | D.Timeout -> Error Timeout
   | D.Cancelled -> Error Cancelled
-  | E.Limit m -> Error (Limit m)
+  | E.Limit m | B.Past m -> Error (Limit m)
   | D.Too_many_rows n -> Error (Limit (Printf.sprintf "more than %d solutions in one step" n))
   | S.Error m -> Error (Refused m)
   | Failure m -> Error (Failed m)

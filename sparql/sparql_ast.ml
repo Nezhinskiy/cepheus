@@ -130,24 +130,27 @@ type update_op =
 type update = update_op list
 
 (* the variables a pattern may bind: those that are in scope (section 18.2.1) *)
-let node_vars acc = function Var v -> if List.mem v acc then acc else v :: acc | _ -> acc
+type scope = { known : (string, unit) Hashtbl.t; mutable order : string list (* newest first *) }
 
-let rec vars acc = function
-  | Bgp ts -> List.fold_left (fun acc t -> node_vars (node_vars (node_vars acc t.s) t.p) t.o) acc ts
-  | Path (s, _, o) -> node_vars (node_vars acc s) o
-  | Join (a, b) | Leftjoin (a, b, _) | Aunion (a, b) -> vars (vars acc a) b
-  | Aminus (a, _) -> vars acc a
-  | Afilter (_, a) | Distinct a | Reduced a | Orderby (a, _) | Slice (a, _, _) -> vars acc a
-  | Agraph (g, a) -> vars (node_vars acc g) a
-  | Extend (a, v, _) -> let acc = vars acc a in if List.mem v acc then acc else v :: acc
-  | Table (vs, _) -> List.fold_left (fun acc v -> if List.mem v acc then acc else v :: acc) acc vs
-  | Aservice (_, a, _, _) -> vars acc a
+let scope () = { known = Hashtbl.create 16; order = [] }
+let in_ sc v = Hashtbl.mem sc.known v
+let add_var sc v = if not (in_ sc v) then (Hashtbl.replace sc.known v (); sc.order <- v :: sc.order)
+let add_node sc = function Var v -> add_var sc v | _ -> ()
+
+let rec add_scope sc = function
+  | Bgp ts -> List.iter (fun t -> add_node sc t.s; add_node sc t.p; add_node sc t.o) ts
+  | Path (s, _, o) -> add_node sc s; add_node sc o
+  | Join (a, b) | Leftjoin (a, b, _) | Aunion (a, b) -> add_scope sc a; add_scope sc b
+  | Aminus (a, _) | Afilter (_, a) | Distinct a | Reduced a | Orderby (a, _) | Slice (a, _, _) | Aservice (_, a, _, _) -> add_scope sc a
+  | Agraph (g, a) -> add_node sc g; add_scope sc a
+  | Extend (a, v, _) -> add_scope sc a; add_var sc v
+  | Table (vs, _) | Project (_, vs) -> List.iter (add_var sc) vs
   | Agroup (keys, aggs, _) ->
-    let acc = List.fold_left (fun acc (e, v) -> match v, e with Some v, _ | None, Evar v -> if List.mem v acc then acc else v :: acc | _ -> acc) acc keys in
-    List.fold_left (fun acc (v, _) -> if List.mem v acc then acc else v :: acc) acc aggs
-  | Project (_, vs) -> List.fold_left (fun acc v -> if List.mem v acc then acc else v :: acc) acc vs
+    List.iter (fun (e, v) -> match v, e with Some v, _ | None, Evar v -> add_var sc v | _ -> ()) keys;
+    List.iter (fun (v, _) -> add_var sc v) aggs
 
-let in_scope a = List.rev (vars [] a)
+let scope_of a = let sc = scope () in add_scope sc a; sc
+let in_scope a = List.rev (scope_of a).order
 
 (* ---- the algebra as text, for EXPLAIN and the figures: one operator a line, its operands indented ---- *)
 
