@@ -665,7 +665,8 @@ change = 1 | group | cols | added: count | rows | removed: count | rows
 same   = 2 | group                                                 nothing the question reads changed since from
 ```
 
-- The first push is the answer at the newest durable group, or `same` when `from` is given, the server's ring of recent
+- The first push is the answer at the newest durable group, never older than a write answered before the Watch was sent
+  (the server waits until the hub evaluated every group published), or `same` when `from` is given, the server's ring of recent
   changes (its last million facts' changes) covers every group after it, and none of them touches the question's
   patterns (a property and its constants). Then a `change` for each durable group that changes the rows, in group
   order. A long answer or change continues in frames of about 1 MiB with the flag `more`, each of the same form, its
@@ -698,8 +699,8 @@ same   = 2 | group                                                 nothing the q
   answer's bounds, under the hub's lock. Past any, the Watch is `too_large`; a watch the server ended no longer counts
   ([limits](limits.md#the-server)).
 - What a change is, and how it is computed: [Cepheus from Cesia](cesia.md#watch-live-questions); the resume rule is
-  model-checked in `spec/Watch.tla` (no gap, no repeat, the rows never older than the last message: 1,015,657 states;
-  without the touch test or the ring's bound, TLC finds a counterexample).
+  model-checked in `spec/Watch.tla` (no gap, no repeat, the rows never older than the last message, the first message never older than a write answered before: 3,863,212 states;
+  without the touch test, the ring's bound or the wait for the hub, TLC finds a counterexample).
 
 ### Errors
 

@@ -19,6 +19,10 @@ type t = {
   mutable hub : Live.hub option;
   mutable last : Store.view;  (* the state after the newest frame the syncer took *)
   mutable last_tag : int;
+  mutable seen : int;  (* the newest frame the hub has evaluated *)
+  mutable waiting : int;  (* the new watches that wait for it to evaluate one *)
+  caught : Condition.t;  (* [seen] moved, or the hub stopped *)
+  mutable stopped : bool;
   published : unit -> int;
 }
 
@@ -26,7 +30,8 @@ let max_queue = 65_536
 
 let create (e : Engine.t) =
   let v = Atomic.get e.published in
-  { m = Mutex.create (); c = Condition.create (); q = Queue.create (); hub = None; last = v; last_tag = v.group;
+  { m = Mutex.create (); c = Condition.create (); q = Queue.create (); hub = None; last = v; last_tag = v.group; seen = v.group; waiting = 0;
+    caught = Condition.create (); stopped = false;
     published = (fun () -> (Atomic.get e.published).group) }
 
 (* the domain of the hubs' threads: it makes each thread it is asked for *)
@@ -61,7 +66,7 @@ let run t h () =
     (* what an item raises ends the watches, never the thread: a dead thread would freeze every watch of the database *)
     List.iter
       (fun item ->
-        match
+        (match
           match item with
           | Frame (tag, gs, v) -> Live.frame h ~tag (gs ()) v
           | Large (tag, v) -> Live.reset h v ~tag
@@ -69,7 +74,13 @@ let run t h () =
           | Quit -> go := false
         with
         | () -> ()
-        | exception e -> Live.broken h e (match item with Frame (tag, _, v) | Large (tag, v) -> Some (v, tag) | Durable _ | Quit -> None))
+        | exception e -> Live.broken h e (match item with Frame (tag, _, v) | Large (tag, v) -> Some (v, tag) | Durable _ | Quit -> None));
+        match item with
+        | Frame (tag, _, _) | Large (tag, _) ->
+          Mutex.protect t.m (fun () ->
+              t.seen <- max t.seen tag;
+              if t.waiting > 0 then Condition.broadcast t.caught)
+        | Durable _ | Quit -> ())
       items
   done
 
@@ -93,14 +104,22 @@ let before t (b : Engine.batch) =
 
 let after t = Mutex.protect t.m (fun () -> if t.hub <> None then push t (Durable (t.published ())))
 
-(* the hub, made at the first watch: at the newest frame taken, its messages held until that frame is durable *)
+(* The hub, made at the first watch: at the newest frame taken, its messages held until that frame is durable. A hub
+   made before is given once it has evaluated every group visible now: a watch never starts from a state older than
+   a read could see (a write answered, then watched). *)
 let hub t =
   Mutex.protect t.m (fun () ->
       match t.hub with
-      | Some h -> h
+      | Some h ->
+        let want = min (t.published ()) t.last_tag in
+        t.waiting <- t.waiting + 1;
+        while t.seen < want && not t.stopped do Condition.wait t.caught t.m done;
+        t.waiting <- t.waiting - 1;
+        h
       | None ->
         let h = Live.create t.last ~tag:t.last_tag ~durable:(t.published ()) in
         t.hub <- Some h;
+        t.seen <- t.last_tag;
         spawn (run t h);
         h)
 
@@ -108,7 +127,7 @@ let hub t =
 let stop t code message =
   Mutex.protect t.m (fun () ->
       match t.hub with
-      | Some h -> Live.stop h code message; Queue.clear t.q; Queue.push Quit t.q; Condition.signal t.c
+      | Some h -> Live.stop h code message; Queue.clear t.q; Queue.push Quit t.q; t.stopped <- true; Condition.broadcast t.caught; Condition.signal t.c
       | None -> ())
 
 (* the watches the database has now (0 before the first) *)

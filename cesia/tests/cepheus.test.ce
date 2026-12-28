@@ -469,6 +469,19 @@ defn isWatchGivesTheAnswerThenChanges()
   closed.Error.Kind == "closed"
 end
 
+defn isWatchStartsInFindsOrder()
+  (** The first answer of a watch has its rows as Find gives them, in the same order, though no Sort asks for one. *)
+  s = shop()?
+  for k in 1..40
+    cepheus.Insert(Invoice, {Client: s.Ada, Total: math.Mod(k * 7, 41), Status: "unpaid"}, s.Db)?
+  end
+  q = (i, total) -> {Where: [[i, Invoice.Status, "unpaid"], [i, Invoice.Total, total]], Give: {Invoice: i, Total: total}}
+  w = cepheus.Watch(2, q, s.Db)?
+  first = fiber.Receive(w.Changes)?
+  cepheus.Close(w)
+  value.Equal(first.Rows, cepheus.Find(2, q, s.Db)?)
+end
+
 defn isWatchSharedByFibers()
   s = shop()?
   q = (i) -> {Where: [[i, Invoice.Status, "unpaid"]], Give: {Invoice: i}}

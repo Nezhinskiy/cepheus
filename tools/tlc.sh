@@ -25,7 +25,7 @@ for c in LocalReads LocalReadsCrash LocalReadsDesignFresh; do
 done
 java -Xmx1g -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -deadlock -workers 4 -metadir "$meta/Watch" -config Watch.cfg Watch.tla
 # each variant of a watch's resume that drops a part of its rule must break an invariant
-for c in WatchNoTouch WatchNoRing; do
+for c in WatchNoTouch WatchNoRing WatchNoWait; do
   rc=0
   java -Xmx1g -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -deadlock -workers 1 -metadir "$meta/$c" -config $c.cfg Watch.tla || rc=$?
   if [ "$rc" -ne 12 ]; then echo "tlc.sh: $c of spec/Watch.tla should break an invariant (TLC exit $rc)"; exit 1; fi

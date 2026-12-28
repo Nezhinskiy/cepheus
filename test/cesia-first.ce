@@ -1,0 +1,49 @@
+(** The first answer of a watch, against a real server: never older than a write answered before the watch was asked,
+    whoever wrote it. A note's title written, then watched at once: by the connection that wrote and by another, with a
+    watch of the same question open already and with none, read here (the socket) and at the server (a token of rights
+    per kind may not follow the database). A line for each that was late, then the count.
+
+    CEPHEUS_URL=... CEPHEUS_TOKEN=... CEPHEUS_KINDS=... cesia run --allow native=cepheus,env,read src/first.ce *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use std/fiber
+use std/io
+use std/result
+use std/sys
+use std/value
+
+Note = cepheus.Kind("note", {Title: cepheus.Text(), N: cepheus.Int(), Mark: cepheus.Text(unique = true)})
+turns = 60
+
+(* n, any number no note has, makes a question of its own *)
+asked(id, n) = t -> {Where: [[id, Note.Title, t], cepheus.Not([id, Note.N, n])], Give: {Title: t}}
+
+defn tried(name, token, mark)
+  (** The answers that were late, of four times as many as turns. *)
+  a = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Note], token = token))
+  b = result.Unwrap(cepheus.Connect(sys.Env("CEPHEUS_URL"), [Note], token = token))
+  id = result.Unwrap(cepheus.Insert(Note, {Title: "start", N: 1, Mark: mark}, a))
+  late = 0
+  for case in [{By: "the writer", Db: a, Open: false}, {By: "another", Db: b, Open: false}, {By: "the writer", Db: a, Open: true}, {By: "another", Db: b, Open: true}]
+    keep = fiber.Channel()
+    _ = result.Unwrap(cepheus.Watch(1, asked(id, (-1)), case.Db, until = keep))
+    for k in 1..turns
+      title = "$(case.By) $(case.Open) $k"
+      result.Unwrap(cepheus.Write([cepheus.Add(id, Note.Title, title)], a))
+      until = fiber.Channel()
+      w = result.Unwrap(cepheus.Watch(1, asked(id, if case.Open (-1) else (-1 - k) end), case.Db, until = until))
+      rows = result.Unwrap(fiber.Receive(w.Changes, timeout = 20)).Rows
+      if not value.Equal(rows, [{Title: title}])
+        late += 1
+        io.Print("$name, asked by $(case.By), a watch open $(case.Open): $title written, first $rows")
+      end
+      fiber.Close(until)
+    end
+    fiber.Close(keep)
+  end
+  cepheus.Close(a)
+  cepheus.Close(b)
+  late
+end
+
+late = tried("read here", sys.Env("CEPHEUS_TOKEN"), "first-here") + tried("read at the server", sys.Env("CEPHEUS_KINDS"), "first-there")
+io.Print("first: $late late of $(8 * turns)")

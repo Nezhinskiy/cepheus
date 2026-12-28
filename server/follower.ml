@@ -275,11 +275,15 @@ let refuse t m = t.refused <- Some m
 let refused t = t.refused
 
 (* The hub of this program's live questions on the database, made at the first: at the newest state applied, once the
-   follower holds the state visible now (a watch never starts from a state older than a read could see) *)
+   follower holds the state visible now (a watch never starts from a state older than a read could see). What is
+   visible is durable: the messages held until then go out now, not when the stream says so, so that a fiber that joins
+   a watch already answered gets the answer of the state visible now too. *)
 let hub t =
   match view t with
   | None -> None
   | Some _ ->
+    let visible = t.word () in
+    Option.iter (fun h -> Live.durable h visible) (Mutex.protect t.hl (fun () -> t.hub));
     Mutex.protect t.hl (fun () ->
         match t.hub with
         | Some h -> Some h

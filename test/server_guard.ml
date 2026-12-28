@@ -228,6 +228,19 @@ let () =
   C.check (String.length log > 0 && not (String.contains (String.sub log 0 (String.length log - 1)) '\n')) "a request that raised: one line in the log (%S)" log;
   Unix.close p.fd;
   clean "a request that raised";
+  (* a hub that is late: its evaluation held, a write answered, then a watch asked: the hub is given only once it has
+     evaluated that write, so the watch's first answer holds it *)
+  let hub = Watch.hub watch in
+  Mutex.lock hub.hm;
+  let wrote = (Result.get_ok (Engine.write live [ Resolve.Add (-1, pscore, Value.Int 77) ] 0 "late")).group in
+  let given = Atomic.make false in
+  let asker = Thread.create (fun () -> ignore (Watch.hub watch); Atomic.set given true) () in
+  Thread.delay 0.2;
+  let early = Atomic.get given in
+  Mutex.unlock hub.hm;
+  Thread.join asker;
+  let at = Mutex.protect hub.hm (fun () -> hub.view.group) in
+  C.check ((not early) && at >= wrote) "a watch asked after a write answered waits for the hub to hold it (given early %b, at group %d, the write %d)" early at wrote;
   served "after a request that raised";
   (* 2. connections that fail one after the other *)
   let crashes =
