@@ -5237,35 +5237,58 @@ and reason ?limit ?apart ?before ?left ~enforce ~whole ~stop ~(added_idx : int l
         (* the schema's own rules over derived facts: one value for a one-valued property; a unique value once (a
            module's facts are of a property that takes many, none unique) *)
         let extra = ref [] in
-        let check_one (ch : Group.change) =
-              match Schema.find v'.schema ch.p with
-              | Some d when (not d.many) || d.unique ->
-                let x = match S.word v' ch.v with Some w -> find ws ch.e ch.p w | None -> -1 in
-                let rn = if x >= 0 && rule ws x >= 0 then rule_name c (rule ws x) else "?" in
-                if c.viewed then begin
-                  let w = match S.word v' ch.v with Some w -> w | None -> -1 in
-                  let value w = if d.typ = Value.Tlink then rep_of c w else w in
-                  (* told, or what is told of another of the class: not the rules' to leave out *)
-                  let told e w = S.state v' e ch.p w = 1 || (let x = find ws e ch.p w in x >= 0 && c.eqon && told_by_member c x <> None) in
-                  if (not d.many) && not (told ch.e w) then
-                    S.iter_values v' ch.e ch.p (fun w' -> if value w' <> value w then extra := (ch.e, ch.p) :: !extra);
-                  if d.unique && not (told ch.e w) then
-                    S.iter_things v' ch.p w (fun e -> if rep_of c e <> rep_of c ch.e then extra := (ch.e, ch.p) :: !extra)
-                end
-                else begin
-                if (not d.many) && S.count_values v' ch.e ch.p > 1 then
-                  refuse "rule %s gives #%d a second value of %s, which takes one" rn ch.e d.name;
-                if d.unique then begin
-                  match S.word v' ch.v with
-                  | Some w -> if S.count_things v' ch.p w > 1 then refuse "rule %s gives %s %s, which another thing has" rn d.name (Value.to_string ch.v)
-                  | None -> ()
-                end
-                end
-              | _ -> ()
+        (* the fact (e, p, w), derived or left derived: things of one class are one thing, so a link's two values of one
+           class are one value, and two holders of one class one holder *)
+        let check_fact e p w =
+          match Schema.find v'.schema p with
+          | Some d when (not d.many) || d.unique ->
+            let value w = if d.typ = Value.Tlink then rep_of c w else w in
+            let rule_of () = let x = find ws e p w in if x >= 0 && rule ws x >= 0 then Some (rule_name c (rule ws x)) else None in
+            (* told, or what is told of another of the class: not the rules' to leave out of a view *)
+            let told = lazy (S.state v' e p w = 1 || (let x = find ws e p w in x >= 0 && c.eqon && told_by_member c x <> None)) in
+            if (not d.many) && S.count_values v' e p > 1 then
+              S.iter_values v' e p (fun w' ->
+                  if value w' <> value w then
+                    if c.viewed then (if not (Lazy.force told) then extra := (e, p) :: !extra)
+                    else if d.typ <> Value.Tlink || not prog.eq then
+                      refuse "rule %s gives #%d a second value of %s, which takes one" (Option.value (rule_of ()) ~default:"?") e d.name
+                    else
+                      match rule_of () with
+                      | Some r -> refuse "rule %s gives #%d a second value of %s, which takes one: #%d beside #%d" r e d.name w w'
+                      | None -> refuse "#%d has two values of %s, which takes one: #%d and #%d, which are not the same thing" e d.name (min w w') (max w w'));
+            if d.unique && S.count_things v' p w > 1 then
+              S.iter_things v' p w (fun e' ->
+                  if rep_of c e' <> rep_of c e then
+                    if c.viewed then (if not (Lazy.force told) then extra := (e, p) :: !extra)
+                    else
+                      match rule_of () with
+                      | None when prog.eq -> refuse "#%d and #%d, which are not the same thing, both have %s %s" (min e e') (max e e') d.name (Value.to_string (value_of v' p w))
+                      | r -> refuse "rule %s gives %s %s, which another thing has" (Option.value r ~default:"?") d.name (Value.to_string (value_of v' p w)))
+          | _ -> ()
         in
+        let check_one (ch : Group.change) = match S.word v' ch.v with Some w -> check_fact ch.e ch.p w | None -> () in
         for i = 0 to in_ws - 1 do if derived.(i).kind = Group.Derived then check_one derived.(i) done;
         (* a value a write took back that a rule gives still, beside the one written in its place *)
         Array.iter (fun (ch : Group.change) -> if ch.kind = Group.Now_derived then check_one ch) changes;
+        if prog.eq || not same then begin
+          let one_link p = match Schema.find v'.schema p with Some d -> (not d.many) && d.typ = Value.Tlink | None -> false in
+          (* a link written beside a value a rule gave before (Resolve leaves it to this check) *)
+          Array.iter
+            (fun (ch : Group.change) ->
+              if (ch.kind = Group.Added || ch.kind = Group.Now_asserted) && one_link ch.p && S.count_values v' ch.e ch.p > 1 then
+                S.iter_values_st v' ch.e ch.p (fun w st -> if st = 2 then check_fact ch.e ch.p w))
+            changes;
+          (* a class taken apart: what stood for one value or one holder may be two now, though no fact of them changed.
+             The facts that named its representative were derived again, so they are in the working set *)
+          let gone = ref [] in
+          for i = 0 to in_ws - 1 do let ch = derived.(i) in if ch.kind = Group.Underived && ch.p = Schema.p_same then gone := ch.e :: !gone done;
+          if !gone <> [] then begin
+            for x = 0 to ws.n - 1 do
+              if now ws x = 2 && base ws x = 2 && one_link (fp ws x) then check_fact (fe ws x) (fp ws x) (fw ws x)
+            done;
+            List.iter (fun e -> S.iter_facts v' e (fun p w -> match Schema.find v'.schema p with Some d when d.unique -> check_fact e p w | _ -> ())) !gone
+          end
+        end;
         (* a class now larger than one the rules say nothing for: what they gave its other things came first *)
         let apart () =
           let r = ref false in

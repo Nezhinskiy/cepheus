@@ -88,7 +88,9 @@ let bad fmt = Printf.ksprintf (fun s -> raise (Bad s)) fmt
 
 (* internal form: each side a variable or a word *)
 type side = V of int | W of int
-type pat = { pe : side; pp : int; pv : side; many : bool }
+(* [beside]: a link of one value in a view with classes of equal things: beside a value written of a thing that is not its
+   representative, the representative ([hidden]): two words for one value *)
+type pat = { pe : side; pp : int; pv : side; many : bool; beside : bool }
 
 (* Less: [lx < ly], or [lx <= ly] when not [strict], two variables of one type, or a variable and a word (a Not's
    own question, its other variables fixed) *)
@@ -147,6 +149,22 @@ let same (v : Store.view) x =
   if not (any_same v) then [ x ]
   else (let r = rep v x in let l = ref [ r ] in Store.iter_things v Schema.p_same r (fun y -> l := y :: !l); List.sort compare !l)
 
+(* A link that takes one value (a one-valued property) of a thing whose written value is not its class's representative
+   holds the fact as written and, beside it, its rewriting onto the representative: one value, read once, as the
+   representative. [hidden v e p w]: the value w of (e, p) is written so, its representative beside it *)
+let takes_one_link (d : Schema.prop) = (not d.many) && d.typ = Value.Tlink
+let hidden (v : Store.view) e p w =
+  w >= Schema.first_thing && (let r = ref w in Store.iter_values v w Schema.p_same (fun x -> r := x); !r <> w && Store.mem v e p !r)
+
+let one_link (v : Store.view) p = match Schema.find v.schema p with Some d -> takes_one_link d | None -> false
+
+(* the facts of thing e, the values of (e, p), as reads give them *)
+let iter_facts (v : Store.view) e f =
+  if any_same v then Store.iter_facts v e (fun p w -> if not (one_link v p && hidden v e p w) then f p w) else Store.iter_facts v e f
+
+let iter_values (v : Store.view) e p f =
+  if any_same v && one_link v p then Store.iter_values v e p (fun w -> if not (hidden v e p w) then f w) else Store.iter_values v e p f
+
 let compile ?sets (v : Store.view) q =
   let ty = types ?sets v q in
   let side = function
@@ -160,7 +178,7 @@ let compile ?sets (v : Store.view) q =
       (fun pt ->
         let d = typ_of v pt.p in
         (match pt.v with Val x when not (Value.has_type d.typ x) -> bad "%s is not a %s" (Value.to_string x) (Value.typ_name d.typ) | _ -> ());
-        { pe = side pt.e; pp = pt.p; pv = side pt.v; many = d.many })
+        { pe = side pt.e; pp = pt.p; pv = side pt.v; many = d.many; beside = takes_one_link d && any_same v })
       q.where
   in
   (* a range of an int, a date or money is one of words, read from the sorted index; one of a float, whose words are
@@ -567,6 +585,14 @@ let fold ?(seq = false) ?(any_order = false) ?(sets = []) ?(less = []) ?(budget 
   | None -> init ()
   | Some { pats; limits; floats; ty; ord; cost } ->
     let n = q.vars in
+    (* the links of one value whose value is a variable: no row for a value beside its representative ([hidden]) *)
+    let step =
+      match List.filter (fun pt -> pt.beside && match pt.pv with V _ -> true | W _ -> false) pats with
+      | [] -> step
+      | l ->
+        let word (env : int array) = function W w -> w | V y -> env.(y) in
+        fun acc env -> if List.exists (fun pt -> hidden v (word env pt.pe) pt.pp (word env pt.pv)) l then acc else step acc env
+    in
     let by_var = Array.init n (fun x -> List.filter (fun pt -> has x pt.pe || has x pt.pv) pats) in
     let lvl = Array.make n 0 in
     Array.iteri (fun i x -> lvl.(x) <- i) ord;
@@ -811,7 +837,7 @@ let fold ?(seq = false) ?(any_order = false) ?(sets = []) ?(less = []) ?(budget 
           | Some w, Some (lo, hi) when Store.count_things v pt.pp w >= !seek_min -> seek pt.pp (Some w) lo hi f
           | Some w, _ -> Store.iter_things v pt.pp w f
           | None, Some (lo, hi) -> seek pt.pp None lo hi f
-          | None, None -> if pt.many then Store.iter_holders v pt.pp f else Store.iter_prop v pt.pp (fun e _ -> f e)
+          | None, None -> if pt.many || pt.beside then Store.iter_holders v pt.pp f else Store.iter_prop v pt.pp (fun e _ -> f e)
         else
           match get pt.pe, iv.(x) with
           | Some e, _ -> Store.iter_values v e pt.pp f

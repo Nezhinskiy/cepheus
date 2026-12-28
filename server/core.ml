@@ -628,7 +628,7 @@ let get ?view c ~id ~kind d thing =
   Buffer.clear f;
   let n = ref 0 in
   let each g =
-    Store.iter_facts v thing (fun p w ->
+    Query.iter_facts v thing (fun p w ->
         match Schema.find v.schema p with
         | Some dsc when (match t with None -> true | Some t -> bit t p 1) && not (Schema.retired v.schema p) -> g p dsc.typ w
         | _ -> ())

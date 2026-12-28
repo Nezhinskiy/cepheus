@@ -145,7 +145,9 @@ From a write with rules (the writer's reasoning, the same on a database and on a
 | `rule R read more than N candidates of its patterns for a change of the rules or the ontology` | the same for a change, $N = 10 \times$ its budget of derived facts |
 | `the change failed: E` | a change in the background met an error of the engine (a bug), written on the standard error too |
 | `constraint R: FACTS` | the group would make the body of constraint R true: FACTS are the facts of one instance |
-| `rule R gives #E a second value of NAME, which takes one` | a derived value of a one-valued property beside another value |
+| `rule R gives #E a second value of NAME, which takes one` | a derived value of a one-valued property beside another value; for a link, in a database whose rules make things the same, the message ends with both, `: #A beside #B`. Two things of one class are one value, never a second |
+| `#E has two values of NAME, which takes one: #A and #B, which are not the same thing` | the group takes apart the class that made A and B one value of the link (or makes one thing of two that link A and B). Retract one of the two links first |
+| `#A and #B, which are not the same thing, both have NAME V` | the group takes apart the class of two things that hold one value of a unique property. Retract one of them first |
 | `rule R gives NAME V, which another thing has` | a derived value of a unique property that another thing holds |
 | `rule R gives a fact about #E, which does not exist` | a head names a thing the database never made |
 | `rule R gives a fact of #P, which is not a property it can give` | a head whose property is a variable gives a thing that is no property of the application (none, or a `cepheus/` one) |

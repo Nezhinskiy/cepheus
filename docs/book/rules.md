@@ -362,7 +362,8 @@ the Nots' flips below. This finds every violation the group would make. Defining
 whole database.
 
 The schema's own rules apply to derived facts too: a rule that would give a second value of a one-valued property,
-or a value of a unique property another thing holds, refuses the group and names the rule.
+or a value of a unique property another thing holds, refuses the group and names the rule. Things the rules made the
+same count as one ([one value](#equality-classes-of-equal-things)).
 
 ## Negation and aggregates: strata
 
@@ -868,6 +869,12 @@ fact of each is copied onto all n (Motik, Nenov, Piro, Horrocks [Motik 2015b], s
   own representative again, every fact only derived that names the representative is deleted (its consequences
   checked by B/F), and the asserted facts of the members are derived again from scratch, equalities included. It is
   exact; B/F on equalities (Motik, Nenov, Piro, Horrocks, IJCAI 2015) would re-derive less, and is left for later.
+- **One value.** Things of one class are one thing for the schema too. A one-valued link that holds one of them accepts
+  another, whichever was written and in whatever order: with a and b the same, a rule that gives `task owner b` beside
+  the written `task owner a` gives no second value, and `task.owner` reads as the representative, once. Likewise two
+  things of one class hold a unique value as one. When a retraction takes the class apart and leaves two values where
+  there was one, the group is refused, as one that breaks a constraint is: `#E has two values of NAME, which takes one:
+  #A and #B, which are not the same thing`. Retract one of the two first.
 - **Limits.** Two different values are never the same thing: a rule that would make them so refuses the group
   (prp-fp over a property with two values). A property is the same as no other. A thing the rules name as a constant
   (owl:Thing, a class an unfolded rule names) keeps its own identity: a merge of it refuses the group. A rule set that

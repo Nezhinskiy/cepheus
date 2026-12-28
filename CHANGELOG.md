@@ -44,6 +44,10 @@ For Celestial's knowledge tool:
   before.
 - A rule that names a thing the same as another, as a class of several, is refused where it is defined: it was taken,
   and a later write or view was refused for it.
+- What is accepted no longer depends on the order of the writes where rules make things the same: a one-valued link that
+  holds one of a class accepts another of it, and reads as the class's representative, once; things of a class hold a
+  unique value as one. It was « a second value » or not according to which was the representative. A retraction that
+  leaves two values where there was one is refused, naming the thing, the property and both.
 - What names a class expression is a fact a program wrote about it, never one a rule gives: a rule that marked every
   class made the expressions named classes. `Unnamed(fields, db)`: the facts of these fields name nothing.
 - A view of `Suppose` is no longer refused when, without some things, a rule gives a property of one value a second one:

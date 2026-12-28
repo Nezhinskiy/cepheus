@@ -148,7 +148,9 @@ Depuis une écriture avec des règles (le raisonnement du writer, le même sur u
 | `rule R read more than N candidates of its patterns for a change of the rules or the ontology` | la même chose pour un changement, $N = 10 \times$ son budget de faits dérivés |
 | `the change failed: E` | un changement en arrière-plan a rencontré une erreur du moteur (un bug), écrite aussi sur la sortie d'erreur standard |
 | `constraint R: FACTS` | le groupe rendrait vrai le corps de la contrainte R : FACTS sont les faits d'une instance |
-| `rule R gives #E a second value of NAME, which takes one` | une valeur dérivée d'une propriété à une seule valeur à côté d'une autre valeur |
+| `rule R gives #E a second value of NAME, which takes one` | une valeur dérivée d'une propriété à une seule valeur à côté d'une autre valeur ; pour un lien, dans une base dont les règles rendent des choses identiques, le message finit par les deux, `: #A beside #B`. Deux choses d'une même classe sont une seule valeur, jamais une seconde |
+| `#E has two values of NAME, which takes one: #A and #B, which are not the same thing` | le groupe défait la classe qui faisait de A et B une seule valeur du lien (ou fait une seule chose de deux qui pointent vers A et vers B). Retirez d'abord un des deux liens |
+| `#A and #B, which are not the same thing, both have NAME V` | le groupe défait la classe de deux choses qui portent une même valeur d'une propriété unique. Retirez-la d'abord de l'une des deux |
 | `rule R gives NAME V, which another thing has` | une valeur dérivée d'une propriété unique qu'une autre chose tient |
 | `rule R gives a fact about #E, which does not exist` | une tête nomme une chose que la base n'a jamais créée |
 | `rule R gives a fact of #P, which is not a property it can give` | une tête dont la propriété est une variable donne une chose qui n'est pas une propriété de l'application (aucune, ou une propriété `cepheus/`) |

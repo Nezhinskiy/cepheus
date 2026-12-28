@@ -31,9 +31,10 @@ let head (r : rule) = match r.head with Never -> -1 | Give h -> if h.p < 0 then 
 
 (* ---- the evaluator ---- *)
 
-(* The least model of [told] under [rules]; [one p]: p takes one value a thing. [view]: a view, in which nothing is
+(* The least model of [told] under [rules]; [one p]: p takes one value a thing, [uniq]: one thing
+   alone has a value of it (the things of a class are one, as values and as holders). [view]: a view, in which nothing is
    refused: where a rule gives a second value, what is told stays and the rules give nothing ([left]). Raises [Unstratified] or [Violated] *)
-let rec eval ?(one = fun _ -> false) ?(view = false) ?(cls = Fun.id) ?(left = []) (rules : rule list) (told : S.t) : model =
+let rec eval ?(one = fun _ -> false) ?(uniq = -1) ?(view = false) ?(cls = Fun.id) ?(left = []) (rules : rule list) (told : S.t) : model =
   let joined = Hashtbl.create 16 in
   let rec find x = match Hashtbl.find_opt joined x with None -> x | Some y -> find y in
   let value = function Link t -> Link (find t) | x -> x in
@@ -145,6 +146,7 @@ let rec eval ?(one = fun _ -> false) ?(view = false) ?(cls = Fun.id) ?(left = []
   let said = S.map (fun (e, p, x) -> find e, p, value x) told in
   let second = S.filter (fun (e, p, x) -> one p && S.exists (fun (e', p', x') -> e' = e && p' = p && x' <> x) !facts) !facts in
   if (not view) && not (S.is_empty second) then raise (Violated "one value")
+  else if S.exists (fun (e, p, x) -> p = uniq && S.exists (fun (e', p', x') -> e' <> e && p' = p && x' = x) !facts) !facts then raise (Violated "one holder")
   else begin
     let up = Hashtbl.create 8 in
     let rec root x = match Hashtbl.find_opt up x with Some y -> root y | None -> x in
@@ -172,10 +174,10 @@ let text v (e, p, x) =
 let show v l = String.concat " " (List.filteri (fun i _ -> i < 8) (List.map (text v) l))
 
 (* what is wrong in view [v], whose rules are [rules] and told facts [told], over [things] things *)
-let diff ?(one = fun _ -> false) ?(view = false) (v : view) (rules : rule list) (told : S.t) things =
+let diff ?(one = fun _ -> false) ?(uniq = -1) ?(view = false) (v : view) (rules : rule list) (told : S.t) things =
   let errs = ref [] in
   let err fmt = Printf.ksprintf (fun s -> errs := s :: !errs) fmt in
-  (match eval ~one ~view rules told with
+  (match eval ~one ~uniq ~view rules told with
    | exception Unstratified -> () (* the engine's strata are finer: by property and value *)
    | exception Violated r -> err "%s broken, yet accepted" r
    | m ->
@@ -193,6 +195,20 @@ let diff ?(one = fun _ -> false) ?(view = false) (v : view) (rules : rule list) 
      let more = S.elements (S.diff got m.facts) and less = S.elements (S.diff m.facts got) in
      if more <> [] then err "too many: %s" (show v more);
      if less <> [] then err "missing: %s" (show v less);
+     (* a link of one value is read once, as its class's representative, whichever of the class was written *)
+     List.iter
+       (fun e ->
+         List.iter
+           (fun p ->
+             if one p then begin
+               let want = List.filter_map (fun (a, q, x) -> if a = m.find e && q = p then Some (match x with Link t when t >= base -> Link (rep t) | x -> x) else None) (S.elements m.facts) in
+               let rows = List.map (fun a -> a.(0)) (ok (find v { vars = 1; where = [ { e = Thing e; p; v = Var 0 } ]; ranges = [] })) in
+               let got = List.filter_map (fun (q, x) -> if q = p then Some x else None) (get v e) in
+               if (not view || List.length want = 1) && not (values v e p = want && got = want && rows = want) then
+                 err "%d reads %s of %d, and not %s" (e - base) (String.concat "," (List.map Value.to_string (values v e p @ got @ rows))) p (String.concat "," (List.map Value.to_string want))
+             end)
+           (List.sort_uniq compare (List.map (fun ((_, p, _), _) -> p) r)))
+       all;
      (* a question reads the representatives' facts: all of them there *)
      let props = List.sort_uniq compare (List.map (fun (_, p, _) -> p) (S.elements m.facts) @ List.map (fun ((_, p, _), _) -> p) r) in
      List.iter
@@ -223,7 +239,7 @@ let diff ?(one = fun _ -> false) ?(view = false) (v : view) (rules : rule list) 
 
 (* ---- the random programs ---- *)
 
-type schema = { label : int; l : int array; d : int array; via : int; count : int; key : int; out : int; one : int array }
+type schema = { label : int; l : int array; d : int array; via : int; count : int; key : int; out : int; one : int array; uniq : int }
 
 let n = 9 (* things *)
 
@@ -232,10 +248,10 @@ let setup db =
   let ps =
     Array.of_list
       (ok (declare db ([ prop ~many:true "z/label" Ttext ] @ List.init 4 (fun i -> many (Printf.sprintf "l%d/x" i)) @ List.init 5 (fun i -> many (Printf.sprintf "d%d/x" i))
-              @ [ many "z/via"; prop "z/count" Tint; prop ~many:true "z/key" Ttext; many "z/out"; prop "z/one" Tlink; prop "z/one2" Tlink ])))
+              @ [ many "z/via"; prop "z/count" Tint; prop ~many:true "z/key" Ttext; many "z/out"; prop "z/one" Tlink; prop "z/one2" Tlink; prop ~unique:true "z/uniq" Ttext ])))
   in
   ignore (ok (write db [ Add (ps.(13), Schema.p_outside, Bool true) ]));
-  { label = ps.(0); l = Array.sub ps 1 4; d = Array.sub ps 5 5; via = ps.(10); count = ps.(11); key = ps.(12); out = ps.(13); one = [| ps.(14); ps.(15) |] }
+  { label = ps.(0); l = Array.sub ps 1 4; d = Array.sub ps 5 5; via = ps.(10); count = ps.(11); key = ps.(12); out = ps.(13); one = [| ps.(14); ps.(15) |]; uniq = ps.(16) }
 
 type mix = { eq : bool; nots : bool; agg : bool; var : bool; never : bool; ones : bool }
 
@@ -304,6 +320,7 @@ let made told rules =
   (match adds (S.elements (S.diff told first)) @ retracts (S.elements (S.diff first told)) with [] -> () | ops -> ignore (ok (write db ops)));
   match if rules = [] then Ok [] else define db rules with Ok _ -> Ok (view db) | Error e -> Error (message e)
 
+let contains s w = let n = String.length w in let rec go i = i + n <= String.length s && (String.sub s i n = w || go (i + 1)) in go 0
 let has_eq = List.exists (fun r -> head r = Schema.p_same)
 let trace = Sys.getenv_opt "MODEL_TRACE" <> None
 let tally = Hashtbl.create 16
@@ -416,7 +433,10 @@ let one_seed seed =
          | Ok _, Some m when m <> "strata" -> fail !g "%s broken, yet accepted" m
          | Ok _, _ -> told := !told'; rules := rules'; count "groups"
          | Error _, Some _ -> count "groups refused, as the model"
-         | Error _, None -> count "groups refused by the engine's own limits"
+         | Error e, None ->
+           (* a value is refused only where the rules' model has two *)
+           if has_eq rules' && List.exists (fun w -> contains (message e) w) [ "takes one"; "is derived"; "another thing has"; "is taken" ] then fail !g "refused, yet its model holds: %s" (message e);
+           count "groups refused by the engine's own limits"
        end);
     if on_disk && Rng.int r 5 = 0 then ignore (snapshot !db);
     if on_disk && Rng.int r 5 = 0 then (close !db; db := open_db (); count "reopened");
@@ -499,7 +519,7 @@ let history what (steps : schema -> step list) =
   let db = fork empty in
   let s = setup db in
   things db s;
-  let one p = Array.mem p s.one in
+  let one p = p = s.uniq || Array.mem p s.one in
   let told = ref (S.of_list (labels s)) and rules = ref [] in
   List.iteri
     (fun i st ->
@@ -508,7 +528,7 @@ let history what (steps : schema -> step list) =
       ignore (ok (write db ops));
       told := S.union (S.diff !told (S.of_list st.minus)) (S.of_list st.plus);
       rules := st.define @ List.filter (fun (r : rule) -> not (List.mem r.name st.undefine)) !rules;
-      match diff ~one (view db) !rules !told n with [] -> incr C.checks | l -> C.fail "%s, group %d: %s" what (i + 1) (String.concat "; " l))
+      match diff ~one ~uniq:s.uniq (view db) !rules !told n with [] -> incr C.checks | l -> C.fail "%s, group %d: %s" what (i + 1) (String.concat "; " l))
     (steps s);
   s, db, !rules, !told
 
@@ -609,7 +629,95 @@ let merges_look () =
   C.check (d2 < 6 * d1) "a rule that joins things, defined over 2,000 then 8,000 of them: its merges look at %d, then %d facts" d1 d2;
   C.check (w2 < 6 * max w1 1000) "a view without one of them: %d, then %d" w1 w2
 
+(* What is accepted does not depend on the order of the writes: some facts and some rules, given in several orders and
+   groupings; each group is taken exactly when the model of what is told after it holds, and the facts are that
+   model's; one whose groups are all taken ends as the others. *)
+let any_order seed =
+  let r = Rng.make seed in
+  let shuffle l = List.map snd (List.sort compare (List.map (fun x -> Rng.int r 1_000_000, x) l)) in
+  let empty_db () = let db = fork empty in let s = setup db in things db s; db, s in
+  let _, s = empty_db () in
+  let one p = p = s.uniq || Array.mem p s.one and th () = base + Rng.int r 4 in
+  let once l = List.fold_left (fun a ((e, p, x) as f) -> if List.exists (fun (e', p', x') -> p' = p && ((one p && e' = e) || (p = s.uniq && (e' = e || x' = x)))) a then a else f :: a) [] l in
+  let facts =
+    once (List.init (4 + Rng.int r 5) (fun _ ->
+        match Rng.int r 6 with
+        | 0 | 1 -> th (), s.l.(0), Link (th ())
+        | 2 -> th (), s.l.(1), Link (th ())
+        | 3 -> th (), s.uniq, Text (Printf.sprintf "u%d" (Rng.int r 2))
+        | _ -> th (), s.one.(0), Link (th ())))
+    |> List.sort_uniq compare
+  in
+  let rules = [ under "same" s.l.(0) Schema.p_same ] @ if Rng.bool r then [ under "gives" s.l.(1) s.one.(0) ] else [] in
+  let ends = ref [] in
+  for k = 1 to 6 do
+    let db, _ = empty_db () in
+    let told = ref (S.of_list (labels s)) and had = ref [] and all = ref true in
+    let give fs rs =
+      let told' = S.union !told (S.of_list fs) and rules' = rs @ !had in
+      let holds = match eval ~one ~uniq:s.uniq rules' told' with _ -> true | exception Violated _ -> false in
+      match write db (fst (ok (define_ops (view db) rs)) @ adds fs) with
+      | Ok _ -> if not holds then C.fail "order %d of seed %d: taken, yet its model does not hold" k seed; told := told'; had := rules'
+      | Error e -> all := false; if holds then C.fail "order %d of seed %d: refused, yet its model holds: %s" k seed (message e)
+    in
+    let fs = shuffle facts and rs = shuffle rules in
+    (match k with
+     | 1 -> give fs rs
+     | 2 -> give fs []; give [] rs
+     | 3 -> give [] rs; give fs []
+     | _ ->
+       let steps = shuffle (List.map (fun f -> [ f ], []) fs @ List.map (fun x -> [], [ x ]) rs) in
+       List.iter (fun (f, x) -> give f x) steps);
+    (match diff ~one ~uniq:s.uniq (view db) !had !told n with [] -> () | l -> C.fail "order %d of seed %d: %s" k seed (String.concat "; " l));
+    (* each fact taken back, one at a time: a class taken apart, where two values that were one are two again *)
+    if k > 3 then
+      List.iter
+        (fun f ->
+          if S.mem f !told then begin
+            let told' = S.remove f !told in
+            let holds = match eval ~one ~uniq:s.uniq !had told' with _ -> true | exception Violated _ -> false in
+            match write db (retracts [ f ]) with
+            | Ok _ -> if not holds then C.fail "order %d of seed %d: a fact taken back, yet the model left does not hold" k seed; told := told'; count "facts taken back"
+            | Error e -> if holds then C.fail "order %d of seed %d: %s not taken back: %s" k seed (text (view db) f) (message e) else count "facts kept: two values without them"
+          end)
+        (shuffle facts);
+    (match diff ~one ~uniq:s.uniq (view db) !had !told n with [] -> incr C.checks | l -> C.fail "order %d of seed %d, taken back: %s" k seed (String.concat "; " l));
+    if !all then ends := k :: !ends
+  done;
+  if !ends <> [] then count "sets of facts taken in some order"
+
+let one_class () =
+  let gives s = under "gives" s.l.(1) s.one.(0) and same s = under "same" s.l.(0) Schema.p_same in
+  let merge s = link s.l.(0) 0 1 in
+  List.iter
+    (fun k ->
+      let what = Printf.sprintf "the value %d of a class of two" k in
+      ignore (history (what ^ ", its class first") (fun s -> [ step ~define:[ same s ] ~plus:[ merge s ] (); step ~plus:[ link s.one.(0) 2 k ] () ]));
+      ignore (history (what ^ " first") (fun s -> [ step ~plus:[ link s.one.(0) 2 k ] (); step ~define:[ same s ] ~plus:[ merge s ] () ]));
+      (* another of the class given by a rule; then the class taken apart: refused, and all stays *)
+      let s, db, rules, told = history (what ^ ", the other given by a rule") (fun s ->
+          [ step ~define:[ same s; gives s ] ~plus:[ merge s; link s.l.(1) 2 (1 - k) ] (); step ~plus:[ link s.one.(0) 2 k ] () ]) in
+      (match write db (retracts [ merge s ]) with
+       | Ok _ -> C.fail "%s: the class taken apart leaves two values" what
+       | Error e -> C.check (List.for_all (contains (message e)) [ Printf.sprintf "#%d" (base + 2); "z/one"; Printf.sprintf "#%d" base; Printf.sprintf "#%d" (base + 1) ]) "the refusal names the thing, the property and both values: %s" (message e));
+      C.check (diff ~one:(( = ) s.one.(0)) (view db) rules told n = []) "%s: a refused group changes nothing" what;
+      C.check (Result.is_error (write db (adds [ link s.one.(0) 2 5 ]))) "%s: a value of no class of it is refused" what;
+      ignore (history (what ^ ", then another in its place") (fun s ->
+          [ step ~define:[ same s ] ~plus:[ merge s; link s.one.(0) 2 k ] (); step ~plus:[ link s.one.(0) 2 5 ] ~minus:[ link s.one.(0) 2 k ] () ]));
+      (* a unique value of a thing of a class, whichever *)
+      ignore (history (what ^ ": a unique value") (fun s -> [ step ~plus:[ (base + k, s.uniq, Text "u") ] (); step ~define:[ same s ] ~plus:[ merge s ] () ])))
+    [ 0; 1 ];
+  (* the two told of two things of a class, all of the group's; then the values' class taken apart *)
+  let s, db, _, _ = history "two things of a class, a value each of another class" (fun s ->
+      [ step ~define:[ same s ] ~plus:[ merge s; link s.l.(0) 3 4; link s.one.(0) 0 3; link s.one.(0) 1 4 ] () ]) in
+  C.check (Result.is_error (write db (retracts [ link s.l.(0) 3 4 ]))) "the values' class taken apart is refused";
+  C.check (Result.is_ok (write db (retracts [ link s.l.(0) 0 1 ]))) "the things' class taken apart is taken: each keeps its value"
+
 let by_name () =
+  one_class ();
+  (* the seed that found it: a link's value told of a class whose representative the correction of the derived facts
+     chose otherwise than the writes had, refused there « a second value » *)
+  one_seed 94526;
   full_disk ();
   merges_look ();
   (* a database without a stamp whose derived facts are right: nothing is written, the stamp is made *)
@@ -728,7 +836,7 @@ let () =
   let first, last = match Array.length Sys.argv with 1 -> 1, 200 | 2 -> 1, arg 1 | _ -> arg 1, arg 2 in
   by_name ();
   for seed = first to last do
-    try one_seed seed with e -> C.fail "seed %d raised %s" seed (Printexc.to_string e)
+    try any_order seed; one_seed seed with e -> C.fail "seed %d raised %s" seed (Printexc.to_string e)
   done;
   Printf.printf "- model: seeds %d to %d: %s\n" first last
     (String.concat ", " (List.map (fun (k, n) -> Printf.sprintf "%d %s" n k) (List.sort compare (Hashtbl.fold (fun k n l -> (k, n) :: l) tally []))));

@@ -347,7 +347,7 @@ let get (v : view) e =
   let e = Query.rep v e in
   let out = ref [] in
   (* a retired property's facts (a change of the schema), left for the sweep, are no longer the thing's *)
-  Store.iter_facts v e (fun p w -> match typ_of v p with Some t when not (Schema.retired v.schema p) -> out := (p, Store.value v t w) :: !out | _ -> ());
+  Query.iter_facts v e (fun p w -> match typ_of v p with Some t when not (Schema.retired v.schema p) -> out := (p, Store.value v t w) :: !out | _ -> ());
   List.sort compare !out
 
 let values (v : view) e p =
@@ -356,7 +356,7 @@ let values (v : view) e p =
   | None -> []
   | Some t ->
     let out = ref [] in
-    Store.iter_values v e p (fun w -> out := Store.value v t w :: !out);
+    Query.iter_values v e p (fun w -> out := Store.value v t w :: !out);
     List.rev !out
 
 let things (v : view) p x =

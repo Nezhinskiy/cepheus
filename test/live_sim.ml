@@ -373,10 +373,55 @@ let past () =
     "past: a Trunc past the least date at a frame ends its watch invalid: %s" (match ended days with Some (_, m) -> m | None -> "not ended");
   C.check (rows (last others) = [ [| Int 3; Int 12 |] ] && rows (last paid) = [ [| Int 3; Int 12 |] ]) "past: the other watches of the frame go on"
 
+(* A link of one value watched while the class of its value changes: one row, the representative, whichever is written;
+   the messages added up are the answer at each group *)
+let classes () =
+  let db = fork empty in
+  let[@warning "-8"] (Ok [ name; one; main ]) = declare db [ prop ~many:true "t/name" Ttext; prop "t/one" Tlink; prop ~many:true "t/main" Tlink ] in
+  let r = match write db (List.init 5 (fun i -> Add (-(i + 1), name, Text (string_of_int i)))) with Ok r -> r | Error e -> failwith (message e) in
+  let t i = thing r (-(i + 1)) in
+  let q e p v = { e; p; v } in
+  ignore (define db [ { name = "same"; vars = 3; where = [ q (Var 0) main (Var 1); q (Var 0) main (Var 2) ]; ranges = []; head = Give (q (Var 1) Schema.p_same (Var 2)) } ]);
+  let v = ref (view db) in
+  let hub = Live.create !v ~tag:!v.group ~durable:max_int in
+  let all = { Query.vars = 2; where = [ q (Var 0) one (Var 1) ]; ranges = [] } in
+  let watch extra =
+    let held = ref [] in
+    let take = function
+      | Live.Answer a -> held := a.rows
+      | Change c -> held := c.added @ List.fold_left (fun h r -> C.check (List.mem r h) "classes: a row taken away that was held"; let gone = ref false in List.filter (fun x -> !gone || x <> r || (gone := true; false)) h) !held c.removed
+      | _ -> ()
+    in
+    ignore (Live.subscribe ~extra hub all (Wire.Give [||]) ~from:0 ~emit:(fun m -> take m; true));
+    held
+  in
+  let plain = watch [] and nots = watch [ Question.Ask.Not [ Pattern (q (Var 1) one (Var 0)) ] ] in
+  let step what ops =
+    let n = !v.group + 1 in
+    (match Resolve.resolve !v ~n ~time:n ~by:0 ~why:"" ops with
+     | Ok (v', g, _) -> v := v'; Live.frame hub ~tag:v'.group [ g ] v'
+     | Error _ -> C.fail "classes: %s refused" what);
+    let want = List.sort compare (match find !v all with Ok l -> l | Error e -> failwith (message e)) in
+    C.check (List.length want <= 1) "classes: %s: one row, not %s" what (String.concat " " (List.map (fun r -> String.concat "," (List.map Value.to_string (Array.to_list r))) want));
+    List.iter (fun held -> C.check (List.sort compare !held = want) "classes: %s: the watch's rows are the answer" what) [ plain; nots ]
+  in
+  let say a b = Resolve.Add (t 4, main, Link (t a)) :: (if b < 0 then [] else [ Resolve.Add (t 4, main, Link (t b)) ]) in
+  List.iter
+    (fun k ->
+      step "written" [ Resolve.Add (t 2, one, Link (t k)) ];
+      step "a class made" (say 0 1);
+      step "the other written" [ Resolve.Add (t 2, one, Link (t (1 - k))) ];
+      step "the class larger" (say 3 (-1));
+      step "the class taken apart" [ Resolve.Retract (t 4, main, Link (t (1 - k))) ];
+      step "the class gone" [ Resolve.Retract (t 4, main, Link (t k)); Resolve.Retract (t 4, main, Link (t 3)) ];
+      step "the value gone" [ Resolve.Retract (t 2, one, Link (t (1 - k))) ])
+    [ 0; 1 ]
+
 let () =
   let seeds = ref 400 and one = ref None in
   Arg.parse [ "--seeds", Arg.Set_int seeds, "N"; "--seed", Arg.Int (fun s -> one := Some s), "N" ] ignore "live_sim.exe";
   past ();
+  classes ();
   (match !one with Some s -> run s | None -> for s = 1 to !seeds do run s done);
   Printf.printf "live: %d messages checked (%d same, %d lagging; %d checks of a window against Find; %d of a report)\n" !messages !sames !laggings !windows !reports;
   C.finish "live"

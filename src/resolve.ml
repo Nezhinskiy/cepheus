@@ -260,6 +260,17 @@ module Out = struct
   let words t = Array.sub t.w 0 t.n
 end
 
+(* does (e, p) hold a value that is not [w]; does a thing other than e hold (p, w): things of one class are one *)
+let two_values (v : Store.view) (d : Schema.prop) e p w =
+  let value w = if d.typ = Value.Tlink then Query.rep v w else w and two = ref false in
+  Store.iter_values v e p (fun w' -> if value w' <> value w then two := true);
+  !two
+
+let two_things (v : Store.view) e p w =
+  let two = ref false in
+  Store.iter_things v p w (fun e' -> if Query.rep v e' <> Query.rep v e then two := true);
+  !two
+
 (* [reason]: what the rules make of the group's asserted changes (Reason.run; the background path of a change gives
    its own, Engine). [leaving]: the group takes away what a view is made without (Without): no thing is deleted by it, so
    a link to a thing that stops being of its kind does nothing (no cascade, no refusal), and no constraint refuses it *)
@@ -330,6 +341,15 @@ let resolve ?(bootstrap = false) ?(leaving = false) ?(stop = Reason.never) ?(rea
       else match Store.word v0 x with Some w -> assert_word add e p x v0 w | None -> ()
     in
     let assert_add e p x = assert_change true e p x and assert_retract e p x = assert_change false e p x in
+    (* does a rule, before this group or defined by it, make things the same *)
+    let makes_same =
+      lazy
+        (let gives name text = match Rules.of_text name text with Ok { Rules.head = Give h; _ } -> h.p = Schema.p_same | _ -> false in
+         List.exists (fun (_, (name, text)) -> gives name text) (Schema.rules v0.schema)
+         || List.exists (function Add (_, p, Value.Text text) when p = Schema.p_rule -> gives "a rule" text | _ -> false) ops)
+    in
+    (* the links written beside a derived value (below) *)
+    let beside = ref [] in
     let check_thing e p =
       if e >= Schema.first_thing then (if e >= !next then invalid "no thing #%d" e)
       else if Schema.is_prop_space e then (if not (Schema.is_system p) then invalid "a property thing takes only cepheus/ properties")
@@ -353,7 +373,13 @@ let resolve ?(bootstrap = false) ?(leaving = false) ?(stop = Reason.never) ?(rea
         let olds = ref [] in
         let w = Store.word !v x in
         Store.iter_values !v e p (fun w' -> if Some w' <> w then olds := w' :: !olds);
-        List.iter (fun w' -> assert_retract e p (Store.value !v d.typ w')) !olds
+        (* a derived value of a link, where rules make things the same: it may be of the class of what is written, or
+           follow from a value this group takes back; one value or two is then the state's after the group to say (Reason) *)
+        List.iter
+          (fun w' ->
+            if d.typ = Value.Tlink && Store.state !v e p w' = 2 && Lazy.force makes_same then beside := (e, p) :: !beside
+            else assert_retract e p (Store.value !v d.typ w'))
+          !olds
       end;
       assert_add e p x
     in
@@ -685,6 +711,15 @@ let resolve ?(bootstrap = false) ?(leaving = false) ?(stop = Reason.never) ?(rea
       | r -> r
       | exception Reason.Refused m -> invalid "%s" m
     in
+    (* no rule makes things the same any more: a value left beside another is a second one (Reason checked it otherwise) *)
+    if v.part = 0 then
+      List.iter
+        (fun (e, p) ->
+          match Schema.find v.schema p with
+          | Some d ->
+            Store.iter_values v e p (fun w -> if two_values v d e p w then invalid "#%d has two values of %s, which takes one" e d.name)
+          | None -> ())
+        !beside;
     (* unique values, after the whole group *)
     Array.iter
       (fun (c : Group.change) ->
@@ -695,7 +730,8 @@ let resolve ?(bootstrap = false) ?(leaving = false) ?(stop = Reason.never) ?(rea
             | Some w when Store.mem v c.e c.p w ->
               (* unique is a property of the state after the group: a value replaced within it does not count *)
               let others = ref 0 in
-              Store.iter_things v c.p w (fun e -> if e <> c.e then incr others);
+              (* its class's other things are the same thing *)
+              Store.iter_things v c.p w (fun e -> if e <> c.e && Query.rep v e <> Query.rep v c.e then incr others);
               if !others > 0 then fail (Not_unique (Printf.sprintf "%s %s is taken" d.name (Value.to_string c.v)))
             | _ -> ())
           | _ -> ())
@@ -723,7 +759,7 @@ let resolve ?(bootstrap = false) ?(leaving = false) ?(stop = Reason.never) ?(rea
             let seen = Hashtbl.create 64 in
             Store.iter_prop v p (fun e w ->
                 match Hashtbl.find_opt seen w with
-                | Some e' when e' <> e -> invalid "%s cannot become unique: two things share a value" b.name
+                | Some e' when e' <> e && Query.rep v e' <> Query.rep v e -> invalid "%s cannot become unique: two things share a value" b.name
                 | _ -> Hashtbl.replace seen w e)
           end
         | Some a, None ->
@@ -884,9 +920,9 @@ let catch_up ?limit ?stop (v : Store.view) (d : Store.view) (gs : Group.t list) 
         | Added | Now_asserted | Derived -> (
           match Schema.find v.schema c.p, Store.word v c.v with
           | Some d, Some w ->
-            if (not d.many) && Store.count_values v c.e c.p > 1 then
+            if (not d.many) && Store.count_values v c.e c.p > 1 && two_values v d c.e c.p w then
               fail (Conflict (Printf.sprintf "#%d would have two values of %s under the new rules" c.e d.name));
-            if d.unique && Store.count_things v c.p w > 1 then
+            if d.unique && Store.count_things v c.p w > 1 && two_things v c.e c.p w then
               fail (Conflict (Printf.sprintf "%s %s would be taken twice under the new rules" d.name (Value.to_string c.v)))
           | _ -> ())
         | _ -> ())

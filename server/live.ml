@@ -870,6 +870,26 @@ let net_changes (groups : Group.t list) =
     groups;
   List.filter_map (fun k -> let d = Hashtbl.find net k in if d = 0 then None else Some (k, d)) (List.rev !order)
 
+(* The same as questions see them, in a database with classes of equal things: a link of one value is one row whichever
+   of a class was written (Query.hidden), so a fact written beside its representative goes from the rows when the
+   representative's comes, and comes back when it goes, though it never changed. Each link of one value of a thing that
+   changed is given its rows' changes instead of its facts'. *)
+let seen_changes (v0 : Store.view) (v1 : Store.view) changes =
+  if not (Query.any_same v0 || Query.any_same v1) then changes
+  else begin
+    let link p = match Schema.find v1.schema p with Some d -> Query.takes_one_link d | None -> false in
+    let ones, others = List.partition (fun ((_, p, _), _) -> link p) changes in
+    let rows v (e, p) = let l = ref [] in if Schema.find v.Store.schema p <> None then Query.iter_values v e p (fun w -> l := w :: !l); !l in
+    let cells = List.sort_uniq compare (List.map (fun ((e, p, _), _) -> e, p) ones) in
+    others
+    @ List.concat_map
+        (fun ((e, p) as cell) ->
+          let r0 = rows v0 cell and r1 = rows v1 cell in
+          let only a b d = List.filter_map (fun w -> if List.mem w b then None else Some ((e, p, Value.Link w), d)) a in
+          only r0 r1 (-1) @ only r1 r0 1)
+        cells
+  end
+
 let give h tag out = if out <> [] then h.held <- h.held @ [ { tag; out } ]
 
 let remove h s =
@@ -952,6 +972,7 @@ let frame h ~tag (groups : Group.t list) (v1 : Store.view) =
           h.ring_from <- g
         done
       end;
+      let changes = if Hashtbl.length h.templates > 0 then seen_changes v0 v1 changes else changes in
       if Hashtbl.length h.templates > 0 && changes <> [] then begin
         let plus = List.filter_map (fun (k, d) -> if d > 0 then Some k else None) changes
         and minus = List.filter_map (fun (k, d) -> if d < 0 then Some k else None) changes in

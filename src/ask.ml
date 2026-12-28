@@ -545,7 +545,7 @@ let expand (v : Store.view) (t : t) step =
       let o = t.opts.(k) in
       let e = match o.oe with Query.Var x -> b.(x) | Thing c -> Query.rep v c | Val _ -> -1 in
       let ws = ref [] in
-      if e >= 0 then Store.iter_values v e o.op (fun w -> ws := w :: !ws);
+      if e >= 0 then Query.iter_values v e o.op (fun w -> ws := w :: !ws);
       match !ws with
       | [] -> b.(m) <- b.(m) lor (1 lsl o.ov); go (k + 1) acc b
       | [ w ] -> b.(o.ov) <- w; go (k + 1) acc b
@@ -567,7 +567,7 @@ let expand_shared (v : Store.view) (t : t) step =
       let e = match o.oe with Query.Var x -> b.(x) | Thing c -> Query.rep v c | Val _ -> -1 in
       let mask = b.(m) in
       let r = ref acc and found = ref false in
-      if e >= 0 then Store.iter_values v e o.op (fun w -> found := true; b.(m) <- mask; b.(o.ov) <- w; r := go (k + 1) !r b);
+      if e >= 0 then Query.iter_values v e o.op (fun w -> found := true; b.(m) <- mask; b.(o.ov) <- w; r := go (k + 1) !r b);
       if !found then !r else (b.(m) <- mask lor (1 lsl o.ov); b.(o.ov) <- 0; go (k + 1) acc b)
     end
   in

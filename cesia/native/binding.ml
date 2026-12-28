@@ -754,7 +754,7 @@ let get_thing ctx d (k : kind) thing =
   | Some v -> (
     try
       record_of ctx k (fun f ->
-          Store.iter_facts v (Query.rep v thing) (fun p w ->
+          Query.iter_facts v (Query.rep v thing) (fun p w ->
               if p < ns then begin
                 let i = Array.unsafe_get slot p in
                 if i >= 0 && not (Schema.retired v.schema p) then f i (of_word v (Array.unsafe_get typs i) w)

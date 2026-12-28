@@ -403,7 +403,7 @@ ferait le groupe. Définir une contrainte la vérifie sur toute la base.
 
 Les propres règles du schéma s'appliquent aussi aux faits dérivés : une règle qui donnerait une seconde valeur à une
 propriété à une seule valeur, ou une valeur d'une propriété unique qu'une autre chose tient, refuse le groupe et nomme
-la règle.
+la règle. Les choses que les règles ont rendues identiques comptent pour une ([une seule valeur](#légalité--des-classes-de-choses-égales)).
 
 ## La négation et les agrégats : les strata
 
@@ -970,6 +970,13 @@ sameAs, dérivés 2n³ + n² + n fois, et chaque fait de chacune est copié sur 
   (ses conséquences vérifiées par B/F), et les faits affirmés des membres sont dérivés à nouveau de zéro, égalités
   comprises. C'est exact ; B/F sur les égalités (Motik, Nenov, Piro, Horrocks, IJCAI 2015) redériverait moins, et est
   laissé pour plus tard.
+- **Une seule valeur.** Les choses d'une classe sont une seule chose pour le schéma aussi. Un lien à une seule valeur
+  qui tient l'une d'elles en accepte une autre, quelle que soit celle écrite et dans n'importe quel ordre : avec a et b
+  identiques, une règle qui donne `task owner b` à côté du `task owner a` écrit ne donne pas de seconde valeur, et
+  `task.owner` se lit comme le représentant, une fois. De même, deux choses d'une classe tiennent une valeur unique comme
+  une seule. Quand un retrait défait la classe et laisse deux valeurs là où il y en avait une, le groupe est refusé,
+  comme un groupe qui viole une contrainte : `#E has two values of NAME, which takes one: #A and #B, which are not the
+  same thing`. Retirez d'abord une des deux.
 - **Les limites.** Deux valeurs différentes ne sont jamais la même chose : une règle qui les rendrait telles refuse le
   groupe (prp-fp sur une propriété à deux valeurs). Une propriété n'est identique à aucune autre. Une chose que les
   règles nomment comme constante (owl:Thing, une classe que nomme une règle dépliée) garde sa propre identité : une

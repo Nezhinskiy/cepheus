@@ -677,7 +677,7 @@ let local_view c db =
 
 let facts_of (v : Store.view) thing =
   let l = ref [] in
-  Store.iter_facts v thing (fun p w ->
+  Query.iter_facts v thing (fun p w ->
       match Schema.find v.schema p with Some d when not (Schema.retired v.schema p) -> l := (p, Store.value v d.typ w) :: !l | _ -> ());
   List.rev !l
 
