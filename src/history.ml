@@ -119,14 +119,16 @@ let undone w (c : Group.change) =
 
 (* The changes undone in this process since [tidy] last collected. Each leaves garbage, about 1 KB of old nodes that
    were promoted, which the collector lets reach 1.2 times the live data before a cycle frees it (space_overhead 120):
-   past views of a large database asked one after the other took a server past its memory, though each was closed. *)
+   past views of a large database asked one after the other took a server past its memory, though each was closed. What
+   a scan of the history ([scan]) leaves, the groups it decoded, is counted here too, by the KB: its words that reached
+   the major heap. *)
 let undone_since = Atomic.make 0
 
 (* the changes undone that are worth a full collection: about 64 MB of garbage *)
 let tidy_after = ref 65_536
 
-(* Before a past view is made: the garbage of those before it freed, when it is worth it. The one who asks for a past
-   view pays, a part of what the last one cost, and no write or question alone does. *)
+(* Before a past view is made, or the history is scanned: the garbage of those before it freed, when it is worth it.
+   The one who asks pays, a part of what the last ones cost, and no write or question alone does. *)
 let tidy () =
   let n = Atomic.get undone_since in
   if n >= !tidy_after && Atomic.compare_and_set undone_since n 0 then begin
@@ -209,6 +211,10 @@ let scan (src : source) (f : filter) keep =
     let before = match f.before with Some b -> min b (src.newest.group + 1) | None -> src.newest.group + 1 in
     let after = Option.value f.after ~default:0 in
     let acc = ref [] and count = ref 0 and read = ref 0 and next = ref None in
+    tidy ();
+    let _, _, w0 = Gc.counters () in
+    let left () = let _, _, w = Gc.counters () in ignore (Atomic.fetch_and_add undone_since (int_of_float ((w -. w0) /. 128.))) in
+    Fun.protect ~finally:left @@ fun () ->
     src.back ~before (fun g ->
         if g.n <= after then `Stop
         else if !count >= f.limit || (!read > 0 && !read + Array.length g.changes > !cap) then (next := Some (g.n + 1); `Stop)

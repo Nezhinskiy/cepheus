@@ -394,6 +394,38 @@ let past_tidied () =
   C.check (not (Weak.check first 0)) "tidy: the view before is freed when the next is made";
   C.check (Atomic.get History.undone_since < 100) "tidy: counted anew (%d)" (Atomic.get History.undone_since)
 
+(* a thing's history asked again and again, as a program does that says who wrote what it shows: the memory stays flat *)
+let scans_tidied () =
+  section "groups: 500 scans of a history keep the memory flat";
+  let dir = C.tmpdir "history-scans" in
+  let db = ok "open" (open_ dir) in
+  let[@warning "-8"] [ m ] = ok "declare" (declare db [ prop ~many:true "t/n" Tint ]) in
+  let a = thing (ok "a" (write db [ Add (-1, m, Int 0) ])) (-1) in
+  for i = 1 to 30 do ignore (ok "s" (write db (List.init 400 (fun k -> Add ((if k = 0 then a else -k), m, Int ((400 * i) + k)))))) done;
+  (* what a server holds, its cache of pages: the collector lets garbage reach a share of it *)
+  let held = Array.init 150_000 (fun i -> Array.make 127 i) in
+  Gc.compact ();
+  let megabytes () = (Gc.quick_stat ()).heap_words / 131_072 in
+  let before = megabytes () and most = ref 0 in
+  (* as a server: other domains alive, each scan in a thread of its own *)
+  let stop = Atomic.make false in
+  let idle = List.init 3 (fun _ -> Domain.spawn (fun () -> while not (Atomic.get stop) do Thread.delay 0.005 done)) in
+  let scan () =
+    (match groups db { History.all with things = [ a ]; limit = 1000 } with
+     | Ok (gs, None) -> C.check (List.length gs = 31) "scans: the groups of the thing (%d)" (List.length gs)
+     | _ -> C.fail "scans: refused") in
+  for _ = 1 to 500 do
+    Thread.join (Thread.create scan ());
+    most := max !most (megabytes ())
+  done;
+  Atomic.set stop true;
+  List.iter Domain.join idle;
+  C.check (Array.length (Sys.opaque_identity held) = 150_000) "scans: what is held stays";
+  Printf.printf "history: 500 scans of 12,000 changes, the heap %d MB before, %d MB at most\n%!" before !most;
+  C.check (!most <= before + 170) "scans: the heap went from %d to %d MB" before !most;
+  close db;
+  C.rmrf dir
+
 (* a view without some things, against the definition: the rules' least model (Check.least, naive) of the asserted
    facts that name none of them; on a fork and on a disk database of a run and a delta *)
 let without_random seeds =
@@ -520,6 +552,7 @@ let () =
   at_rename ();
   at_cap ();
   past_tidied ();
+  scans_tidied ();
   at_erased ();
   groups_filters (max 1 (!seeds / 2));
   without_random !seeds;

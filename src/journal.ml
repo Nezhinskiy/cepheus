@@ -86,8 +86,8 @@ type reader = {
   mutable len : int;
 }
 
-let reader disk fd =
-  let size = disk.Disk.size fd and w = max seg_header !window in
+let reader ?(most = max_int) disk fd =
+  let size = disk.Disk.size fd and w = max seg_header (min most !window) in
   { disk; fd; size; w; buf = Bytes.create (max 1 (min w size)); at = 0; len = 0 }
 
 (* Where the bytes [p, p + n) of the segment are in [r.buf] (n <= r.w, p + n <= r.size). *)
@@ -100,6 +100,11 @@ let get r p n =
     r.len <- len;
     0
   end
+
+(* The window moved to end where the bytes [p, p + n) do, when it does not hold them: read backwards, it then holds
+   the frames before them too. *)
+let get_back r p n =
+  if n <= r.w && not (p >= r.at && p + n <= r.at + r.len) then ignore (get r (max 0 (p + n - r.w)) (min r.w (p + n)))
 
 (* The header of the frame at p, if it checks and its frame fits in the segment: body length, first group, count,
    body CRC, header CRC. *)
@@ -1038,7 +1043,11 @@ let read_after disk dir id after f =
    [before] kept as (offset, length, body CRC), then decoded the newest first: a frame's groups are given the newest
    first. The writer appends after [before] meanwhile: a frame that does not check, at the end of the newest segment,
    holds no group before [before] (a durable group's frame checks), and ends the walk. The segment files open read
-   only; a compaction that renames a segment over the old one leaves the open one readable (POSIX). *)
+   only; a compaction that renames a segment over the old one leaves the open one readable (POSIX).
+   The window is of 64 KiB: a server asked for its newest group at every request would leave 4 MiB of garbage each
+   time. *)
+let back_window = 65_536
+
 let read_backwards (j : t) ~before f =
   let disk = j.disk and dir = j.dir and id = j.id in
   let all = segments disk dir in
@@ -1051,7 +1060,7 @@ let read_backwards (j : t) ~before f =
       let fd = disk.Disk.openf (path dir s) false in
       let go_on =
         Fun.protect ~finally:(fun () -> try disk.close fd with Disk.Io _ -> ()) @@ fun () ->
-        let r = reader disk fd in
+        let r = reader ~most:back_window disk fd in
         let hb = Bytes.create seg_header in
         if r.size < seg_header then damaged "%s: shorter than its header" name;
         disk.pread fd 0 hb 0 seg_header;
@@ -1070,6 +1079,7 @@ let read_backwards (j : t) ~before f =
         let rec back = function
           | [] -> true
           | (p, len, _, count, bc) :: older -> (
+            get_back r (p + fh) len;
             match frame_body r p len bc with
             | None -> damaged "%s: the frame at %d does not check" name p
             | Some (b, o) ->
