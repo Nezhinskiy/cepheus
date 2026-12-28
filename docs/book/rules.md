@@ -746,6 +746,25 @@ after: [65542] [65543]
   class's representative ([equality](#equality-classes-of-equal-things) below).
 - Retracting the e-mail that made them one splits them again: the class is taken apart and derived again.
 
+While two records are one thing, a link of one value takes either; they no longer come apart if that would leave it two:
+
+```cesia norun
+Visit = cepheus.Kind("visit", {To: cepheus.Link(), For: cepheus.Link()})
+result.Unwrap(cepheus.Declare([Visit], db))
+(* the two records one again; whom a visit is for, it is to *)
+result.Unwrap(cepheus.Write([cepheus.Add(r[2], Person.Email, "ada@uni.org"),
+  cepheus.Add(cepheus.New(1), owl.Property, Visit.For), cepheus.Add(cepheus.New(1), owl.SubPropertyOf, Visit.To)], db))
+(* the visit is to one record, and by the rule to the other: one value *)
+v = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Visit.To, r[2]), cepheus.Add(cepheus.New(1), Visit.For, r[1])], db)).Things
+io.Print("the visit is to", result.Unwrap(cepheus.Get(Visit, v[1], db)).To)
+io.Print(cepheus.Write([cepheus.Retract(r[2], Person.Email, "ada@uni.org")], db).Error.Message)
+```
+
+```text
+the visit is to 65542
+rule owl/prp-spo1 gives #65546 a second value of visit/To, which takes one: #65542 beside #65543
+```
+
 ### The vocabulary
 
 A property thing keeps only `cepheus/` facts ([a property as a variable](#a-property-as-a-variable-the-w3cs-form-of-owls-rules)),

@@ -842,6 +842,26 @@ after: [65542] [65543]
   bas).
 - Retirer l'e-mail qui les rendait une seule chose les sépare à nouveau : la classe est défaite et dérivée à nouveau.
 
+Tant que deux fiches sont une seule chose, un lien à une seule valeur prend l'une ou l'autre ; elles ne se séparent plus si
+cela lui laissait deux valeurs :
+
+```cesia norun
+Visit = cepheus.Kind("visit", {To: cepheus.Link(), For: cepheus.Link()})
+result.Unwrap(cepheus.Declare([Visit], db))
+(* the two records one again; whom a visit is for, it is to *)
+result.Unwrap(cepheus.Write([cepheus.Add(r[2], Person.Email, "ada@uni.org"),
+  cepheus.Add(cepheus.New(1), owl.Property, Visit.For), cepheus.Add(cepheus.New(1), owl.SubPropertyOf, Visit.To)], db))
+(* the visit is to one record, and by the rule to the other: one value *)
+v = result.Unwrap(cepheus.Write([cepheus.Add(cepheus.New(1), Visit.To, r[2]), cepheus.Add(cepheus.New(1), Visit.For, r[1])], db)).Things
+io.Print("the visit is to", result.Unwrap(cepheus.Get(Visit, v[1], db)).To)
+io.Print(cepheus.Write([cepheus.Retract(r[2], Person.Email, "ada@uni.org")], db).Error.Message)
+```
+
+```text
+the visit is to 65542
+rule owl/prp-spo1 gives #65546 a second value of visit/To, which takes one: #65542 beside #65543
+```
+
 ### Le vocabulaire
 
 Une chose de propriété ne garde que des faits `cepheus/` ([une propriété comme variable](#une-propriété-comme-variable--la-forme-des-règles-dowl-du-w3c)),

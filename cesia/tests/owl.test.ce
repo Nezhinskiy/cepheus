@@ -88,6 +88,24 @@ defn isEqualityAndItsUndoing()
   value.Equal(cepheus.Same(a2, u.Db)?, [a2]) and cepheus.Get(Person, a1, u.Db)?.Name == missing
 end
 
+defn isALinkToOneOfAClass()
+  (* a link of one value takes any thing of a class, read as the class's one; the class then stays while two would be left *)
+  u = uni()?
+  Visit = cepheus.Kind("visit", {To: cepheus.Link(), For: cepheus.Link()})
+  cepheus.Declare([Visit], u.Db)?
+  w = cepheus.Write([cepheus.Add(cepheus.New(1), Person.Email, "ada@uni.org"), cepheus.Add(cepheus.New(2), Person.Email, "ada@uni.org"),
+    cepheus.Add(cepheus.New(3), owl.Property, Visit.For), cepheus.Add(cepheus.New(3), owl.SubPropertyOf, Visit.To)], u.Db)?
+  one = cepheus.Same(w.Things[1], u.Db)?
+  for i in 1..2
+    v = cepheus.Write([cepheus.Add(cepheus.New(1), Visit.To, w.Things[i]), cepheus.Add(cepheus.New(1), Visit.For, w.Things[3 - i])], u.Db)?.Things[1]
+    to = cepheus.Get(Visit, v, u.Db)?.To
+    bug.Assert(to == one[1] or to == one[2], "one value, whichever is written: $to")
+    bug.Assert(value.Equal(cepheus.Find(1, (x) -> {Where: [[v, Visit.To, x]], Give: {X: x}}, u.Db)?, [{X: to}]), "a question gives it once")
+  end
+  r = cepheus.Write([cepheus.Retract(w.Things[2], Person.Email, "ada@uni.org")], u.Db)
+  result.IsErr(r) and text.Contains("visit/To, which takes one", r.Error.Message)
+end
+
 defn isSameOfAThingAlone()
   u = uni()?
   value.Equal(cepheus.Same(u.Person, u.Db)?, [u.Person])
