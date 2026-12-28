@@ -1184,7 +1184,8 @@ let schema_mirror_via ?(only = false) via db =
 
 (* the properties' ids for these names, declaring the missing ones in one write (as Cepheus.declare): the schema is
    read with Open again, and a declaration that lost a race for an id is made again without the ids it tried. Open
-   lists the properties only: an id held by a rule (a schema thing too) is found by that conflict, and skipped.
+   lists the properties only: the ids held by rules (schema things too) are asked beside it, or, by who may not ask,
+   found by that conflict, and skipped.
    [links]: (name, link) of link properties that name a kind, declared in the same write (Resolve.link_ops); the kind
    an existing one names is read from its facts. *)
 (* a name renamed, dropped or given another type by a change of the schema: what became of it, from the schema's
@@ -1206,7 +1207,17 @@ let rec declare_via ?(avoid = []) ?(links = []) ?(withins = []) ?(searches = [])
     | None -> declared ~avoid ~links ~withins ~searches ~keeps ~outside via name db props)
 
 and declared ~avoid ~links ~withins ~searches ~keeps ~outside via name db (props : Schema.prop list) =
-    let used = avoid @ List.map fst db.props in
+    (* every number a property, a rule or a name being declared holds (cepheus/name), asked in one question: Open lists
+       the properties alone, and each rule in the way would cost a write refused and the schema read again. A token
+       that may not ask it, or a server that refuses it, goes by the conflicts, as below. *)
+    let used = Hashtbl.create 1024 in
+    List.iter (fun p -> Hashtbl.replace used p ()) avoid;
+    List.iter (fun (p, _) -> Hashtbl.replace used p ()) db.props;
+    if List.exists (fun (d : Schema.prop) -> prop db d.name = None) props then begin
+      match via.vfind db [] Top.none { Query.vars = 2; where = [ { e = Var 0; p = Schema.p_name; v = Var 1 } ]; ranges = [] } with
+      | Ok rows -> List.iter (function [| Value.Link p; _ |] -> Hashtbl.replace used p () | _ -> ()) rows
+      | Error _ -> ()
+    end;
     let next = ref Schema.first_prop and ops = ref [] and ids = ref [] and bad = ref None in
     (* past the last number: schema full (every number held, by the properties Open lists and the rest by rules) *)
     let full what =
@@ -1214,7 +1225,7 @@ and declared ~avoid ~links ~withins ~searches ~keeps ~outside via name db (props
       Schema.full_message { Schema.properties; rules = Schema.room - properties; free = 0 } what
     in
     let free what =
-      while List.mem !next used do incr next done;
+      while Hashtbl.mem used !next do incr next done;
       if !next >= Schema.first_thing then (if !bad = None then bad := Some { code = "invalid"; message = full what }; None)
       else begin
         let p = !next in

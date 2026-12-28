@@ -322,6 +322,24 @@ let () =
   Printf.printf "- history: a token of kind t reverts and restores only what it reads, and learns no other value\n%!";
   let tk = connect ttext in
   let tat = ok "open for kind t" (Client.open_db tk "know") in
+  Printf.printf "- declare: a new property beside many rules takes one write\n%!";
+  (let seen = ok "open" (Client.open_db ~local:false w "know") in
+   let last = List.fold_left (fun m (p, _) -> max m p) 0 seen.props in
+   define w seen ~from:(last + 1)
+     (List.init 60 (fun i -> rule (Printf.sprintf "t/many%d" i) 1 [ pat (Var 0) price (Val (Int (100_000 + i))) ] (pat (Var 0) cheap (Val (Bool true)))));
+   let writes = ref 0 and opens = ref 0 in
+   let via = Client.via_of w in
+   let via =
+     { via with Client.vwrite = (fun db ~why ops -> incr writes; via.vwrite db ~why ops); vopen = (fun ~local name -> incr opens; via.vopen ~local name) }
+   in
+   let _, ids = ok "declare beside them" (Client.declare_via via "know" [ prop "t/after" Tint; prop "t/after2" Ttext ]) in
+   C.check (!writes = 1 && !opens = 2) "one write (%d), the schema read before and after it (%d)" !writes !opens;
+   C.check (List.for_all (fun p -> p > last + 60 || p < last && not (List.mem_assoc p seen.props)) ids) "two free numbers";
+   (* who may not ask what the rules hold goes by the conflicts, as before *)
+   let blind = { via with Client.vfind = (fun _ _ _ _ -> Error { Client.code = "denied"; message = "no" }) } in
+   writes := 0;
+   ignore (ok "declare blind" (Client.declare_via blind "know" [ prop "t/blind" Tint ]));
+   C.check (!writes > 1) "and declares all the same");
   let salary = match ok "declare s/salary" (Client.declare w "know" [ prop "s/salary" Tint ]) with _, [ p ] -> p | _ -> assert false in
   let r = ok "a group of both kinds" (Client.write w db [ Resolve.Add (-1, salary, Int 9000); Add (-1, price, Int 5) ]) in
   let x = List.assoc (-1) r.things and both = r.group in

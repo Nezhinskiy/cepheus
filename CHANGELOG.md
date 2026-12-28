@@ -9,6 +9,9 @@ Fixed:
   takes, its rows and its texts counted as they are made; past it, an `Err` of Code `too_large`. Without it nothing
   changes but this: the rows of a step are counted as they are made, by every domain together, and a `timeout` holds
   in every function, join, sort and path, where a regular expression or a `MINUS` went past it.
+- A program that declared a new property in a database of many rules waited one refused write and one reading of the
+  schema for each rule: 14 s beside 862 rules. The numbers that the rules hold are now asked in one question, by the
+  program's side alone: neither the server, the protocol nor the files change.
 - A regular expression that repeats an empty group (`(?:(?:){100000}){100000}`) never ended, in SPARQL and in formulas.
 - The first answer of a `Watch` could miss a write already answered, for about the time of an fsync: when another watch
   of the database was open at the server, or when the program already watched the same question. A program that read a
