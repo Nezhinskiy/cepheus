@@ -216,13 +216,11 @@ defn isViewWithoutAbsence()
 end
 
 defn isViewWithoutSaysNothing()
-  (** The view's own history says nothing of what was left out, and a number that is no thing is refused. *)
+  (** A view has no history to ask, as at a server: it is its database's. A number that is no thing is refused. *)
   u = desks()?
-  cepheus.Groups({Limit: 1}, u.Db)?
   v = cepheus.Suppose(u.Db, without = [u.Lea])?
-  bug.Assert(value.Equal(cepheus.History([u.Lea], v)?.Groups, []), "no group of the view names her")
-  now = cepheus.Groups({Limit: 1}, v)
-  bug.Assert(result.IsOk(now), "the view's groups are its own")
+  refused = [cepheus.History([u.Lea], v), cepheus.Groups({Limit: 1}, v), cepheus.At(1, v), cepheus.Revert(1, v), cepheus.Restore([u.Lea], 1, v)]
+  bug.Assert(value.Equal([r.Error.Code for r in refused], ["invalid" for i in 1..5]), "no history of a view")
   schema = cepheus.Suppose(u.Db, without = [20])
   bug.Assert(result.IsErr(schema) and schema.Error.Code == "invalid", "a property's number is no thing")
   bug.Assert(result.IsErr(cepheus.Suppose(u.Db, without = [cepheus.New(1)])), "nor a new thing")

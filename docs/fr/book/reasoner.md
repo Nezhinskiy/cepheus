@@ -157,7 +157,36 @@ changent dans le groupe qui change un axiome ou un type. Le package donne aussi 
 où aucune chose ne peut être) et `dl.Consistent(db)` ; `Define(dl.El(), db)` sans `dl.Vocabulary` déclaré est un
 `Err` de Code `"invalid"`. `cepheus.Undefine(["dl/el"], db)` arrête le reasoner : ses faits partent, les axiomes
 restent. Une base d'une version d'avant qui tient un individu de type `owl:Nothing` peut encore se lire comme cohérente
-à son ouverture : sa prochaine écriture, quelle qu'elle soit, remet `dl.Consistent` en ordre.
+quand elle s'ouvre ; elle est [vérifiée et corrigée d'elle-même](operations.md#les-faits-dérivés-dun-moteur-plus-ancien).
+
+### Un champ qui ne nomme rien
+
+Un programme peut garder quelque chose à lui sur une expression : qui l'a écrite, sa place sur une page. Un tel fait
+nommerait l'expression, qui compte alors comme une classe à part : elle reçoit des faits de `dl/SubClassOf`, et
+`Suppose(db, without = ...)` la garde. `cepheus.Unnamed(fields, db)` marque des champs dont les faits ne nomment rien.
+Ici un axiome « un hub est un ordinateur avec un port », dont la restriction porte une note :
+
+```cesia norun
+Note = cepheus.Kind("note", {Text: cepheus.Text()})
+Part = cepheus.Kind("part", {Port: cepheus.Link()})
+lab = result.Unwrap(cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs, Note, Part]))
+result.Unwrap(cepheus.Define(dl.El(), lab))
+fresh(k) = cepheus.New(k)
+[hub, port, some] = result.Unwrap(cepheus.Write([cepheus.Add(fresh(1), owl.SubClassOf, fresh(3)), cepheus.Add(fresh(2), Note.Text, "port"),
+  cepheus.Add(fresh(3), owl.OnProperty, Part.Port), cepheus.Add(fresh(3), owl.SomeValuesFrom, fresh(2)), cepheus.Add(fresh(3), Note.Text, "seen by Ada")], lab)).Things
+under(d) = result.Unwrap(cepheus.Why([hub, dl.SubClassOf, some], d)) != missing
+io.Print(under(lab))
+result.Unwrap(cepheus.Unnamed(Note.Text, lab))
+io.Print(under(lab))
+```
+
+```text
+true
+false
+```
+
+Les marques sont des faits de la base, gardés pour chaque programme qui l'ouvre ; `on = false` les enlève. Quand l'une
+change, les faits du reasoner sont dérivés de nouveau.
 
 ### Un document chargé : owl.Mapping
 
@@ -218,8 +247,10 @@ pas, et les sorties du reasoner :
 
 - **Une classe nommée** est une chose en position de classe qui n'est pas une expression anonyme. **Une expression
   anonyme** est une chose avec un fait de définition (`owl/IntersectionOf`, `owl/UnionOf`, `owl/OneOf`,
-  `owl/ComplementOf`, `owl/OnProperty`) et aucun fait hors du vocabulaire `owl/` : pas de nom, pas d'IRI (l'identifiant
-  du web sémantique, une sorte d'URL). Elle est lue comme son expression partout où elle est nommée (la restriction sur
+  `owl/ComplementOf`, `owl/OnProperty`) que rien ne nomme : pas de nom, pas d'IRI (l'identifiant
+  du web sémantique, une sorte d'URL), aucun fait qu'un programme a écrit d'elle hors du vocabulaire `owl/`. Un fait
+  qu'une règle donne ne nomme rien, ni un fait d'un champ que le programme a marqué avec
+  [`Unnamed`](#un-champ-qui-ne-nomme-rien). Elle est lue comme son expression partout où elle est nommée (la restriction sur
   findingSite plus haut est ∃findingSite.Heart) ; une classe nommée avec une définition (un nom et un `owl/IntersectionOf`) lui est
   équivalente, comme le dit la traduction d'OWL en RDF.
 - **Une ontologie chargée depuis RDF** ([RDF](rdf.md)) : un blank node est anonyme et une chose qui a une IRI

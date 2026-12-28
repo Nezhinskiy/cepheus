@@ -1315,9 +1315,11 @@ invalid
 A name that no rule has is no error, and when none has one nothing is written; the name of a property is an `Err` of
 Code `"invalid"`, and nothing is removed. `Undefine(["dl/el"], db)` turns the EL reasoner off.
 
-When no rule is left, every fact the rules derived goes. That is also how a database written by 0.1.0 is put right, if
-it holds derived facts that nothing proves (`Why` says of one that it `has no proof`) or misses some: `Undefine` with
-the names of all its rules, then `Define` with the same rules. Between the two groups, its derived facts are not there.
+When no rule is left, every fact the rules derived goes.
+
+A rule may name a thing by its number, as long as that thing is itself: when a rule or a program made it the same as
+another (`cepheus.Same`), `Define` is an `Err` of Code `"invalid"`, and so is, later, a write that would make a thing a
+rule names the same as another.
 
 ## OWL 2 RL
 
@@ -1820,13 +1822,17 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   so its history starts there; before, its writes keep nothing, as any write of a fork.
 - **Suppose** is a fork of the database now, where everything written stays and the rules apply: `Find`, `Get` and
   `Why` read it as they read the database, which does not change. With `rules`, they are defined first: "what would
-  this rule give?".
+  this rule give?". A view is a database to `Suppose` too: the second view starts from the first as it is, and stays when
+  the first is closed.
+- **What a view refuses**, at a server and on a fork alike (`"invalid"`): `Declare`, `Unnamed`, `Locale`, `FormulaSteps`
+  and the files, which are its database's; `Groups`, `History`, `At`, `Revert` and `Restore`, whose history is its
+  database's; and `Fork`.
 - **Without some things.** With `without`, a list of things, nothing is said of them in the view: each fact written of
   one of them and each link to one is taken away first, then the rules are defined and the operations written
   ([the example](#a-view-without-some-things)).
 - **At a server**, a view of `At` or `Suppose` is held by the connection: `Close` it when done. It is closed after
   600 s unused, and a connection holds 16 at most (an `Err` of Code `"too_large"` past them). A `Suppose` view holds
-  1,000,000 changes at most, and all the views of a server 4,000,000 (`"too_large"` until one closes).
+  1,000,000 changes at most (with those of the view it was made of), and all the views of a server 4,000,000 (`"too_large"` until one closes).
 - **Revert** undoes the facts the groups asserted, each guarded by an `Expect` of the value the group left: a fact a
   later group changed again is an `Err` of Code `"conflict"` naming that group, and nothing is written; with
   `partial = true` it is left and listed in `Skipped`. The rules' facts follow by the rules; the schema's, the rules'
@@ -1874,6 +1880,9 @@ Lyon 3 Ok({Due: missing, Clear: true})
 - **A constraint** (a rule whose `Then` is `Never`) does not refuse the view: what the view breaks for lack of these
   things is read as it is, so a program does not count on its constraints there. A constraint judges what `ops` and
   `rules` change: an operation that breaks one itself is an `Err`, as in the database.
+- **A property of one value** keeps, in the view, the value a program wrote. Without some things the rules may give it
+  another one (a default that an absence now allows): the view is not refused, and the rules then give that thing no
+  value of that property at all, neither of theirs: a value kept or chosen would tell of what was left out.
 - **Links to another database.** A link counts by its number, whatever database it is of. When the links of a field
   hold the numbers of another database's things (`outside = true`: the accounts of a tenant's pages), an account with
   the number of a page left out would go too: name these fields in `outside`, as `outside = [Sheet.By]`, and they stay

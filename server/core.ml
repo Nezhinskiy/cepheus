@@ -1206,7 +1206,7 @@ let left_out : Without.error -> string * string = function
    these rules and operations. Leaving things out writes nothing, so a token that only reads may ask it; one with
    rights per kind is refused when a fact to take away is of a kind it may not read (as Revert and Restore: it would
    learn from what is gone what those facts gave), before anything is computed *)
-let view_open c ~id ~kind d ~at ~ops ~rules ~without ~outside =
+let view_open ?held c ~id ~kind d ~at ~ops ~rules ~without ~outside =
   match at with
   | Some _ when without <> [] -> err c ~id ~kind "invalid" "a past view is read-only: a view without things is made of the database now"
   | Some n -> (
@@ -1223,8 +1223,11 @@ let view_open c ~id ~kind d ~at ~ops ~rules ~without ~outside =
                 | Ok (v, undone) -> used := undone; hold c ~id ~kind d ~past:true ~from:v.group ~size:undone v
                 | Error e -> history_err c ~id ~kind d e)))
   | None -> (
-    let v = Store.fork (d.view ()) in
-    let from = v.group in
+    (* [held]: of a view the connection holds, as it is now; the new one lives on when that one is closed *)
+    let v = Store.fork (match held with Some h -> view_state h | None -> d.view ()) in
+    let from = match held with Some h -> h.hfrom | None -> v.group in
+    (* the changes of the view it is made of are its own too: they stay in memory with it *)
+    let base = match held with Some h -> Mutex.protect h.hm (fun () -> h.hsize) | None -> 0 in
     let parsed = List.map (fun (name, text) -> Rules.of_text name text) rules in
     match List.find_map (function Error m -> Some m | Ok _ -> None) parsed with
     | Some m -> err c ~id ~kind "invalid" "%s" m
@@ -1241,14 +1244,14 @@ let view_open c ~id ~kind d ~at ~ops ~rules ~without ~outside =
       | Error (code, m) -> err c ~id ~kind code "%s" m
       | Ok (gone, defs) -> (
         (* a view's changes: those written, and those derived from them *)
-        let size = ref 0 in
+        let size = ref base in
         let resolve v ops =
           if ops = [] then Ok v
           else match Resolve.resolve v ~n:(v.group + 1) ~time:(Disk.real.now ()) ~by:0 ~why:"suppose" ops with
             | Ok (v', g, _) -> size := !size + Array.length g.changes; Ok v'
             | Error e -> Error e
         in
-        let want = gone.Without.taken + List.length defs + List.length ops in
+        let want = base + gone.Without.taken + List.length defs + List.length ops in
         match match write_bounds v ops with Some (code, m) -> Error (code, m) | None -> Ok () with
         | Error (code, m) -> err c ~id ~kind code "%s" m
         | Ok () when want > !History.cap -> err c ~id ~kind "too_large" "a Suppose view holds %d changes at most, not %d" !History.cap want
@@ -1261,7 +1264,7 @@ let view_open c ~id ~kind d ~at ~ops ~rules ~without ~outside =
               match Without.apply gone ~time:(Disk.real.now ()) with
               | Error e -> Error (left_out e)
               | Ok (v, n) ->
-                size := n;
+                size := base + n;
                 Result.map_error (fun e -> Wire.code_of_error (Engine.of_resolve e)) (Result.bind (resolve v defs) (fun v -> resolve v ops))
             in
             match made with
@@ -1780,6 +1783,11 @@ let handle c ~id ~kind ~flags (r : Codec.reader) =
           (match view_of c ~id ~kind w.db ~write:false with
            | None -> ()
            | Some (d, h) -> why ~held:(view_state h) c ~id ~kind d ~view:w.view ~limit:w.limit w.facts);
+          Continue
+        | _, Wire.View v when Views.is_view v.db && v.at = None ->
+          (match view_of c ~id ~kind v.db ~write:(v.ops <> [] || v.rules <> []) with
+           | None -> ()
+           | Some (d, h) -> view_open ~held:h c ~id ~kind d ~at:None ~ops:v.ops ~rules:v.rules ~without:v.without ~outside:v.outside);
           Continue
         | _, (Wire.Put { db; _ } | Wire.Load { db; _ } | Wire.Erase { db; _ } | Wire.Follow db
              | Wire.View { db; _ } | Wire.Groups { db; _ } | Wire.Revert { db; _ } | Wire.Restore { db; _ }) when Views.is_view db ->

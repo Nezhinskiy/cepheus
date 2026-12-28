@@ -47,7 +47,7 @@ For Celestial's knowledge tool:
 - A view of `Suppose` is no longer refused when, without some things, a rule gives a property of one value a second one:
   the written value stays, and the rules give none there.
 - `Suppose` on a view of `Suppose` or `At`, at a server as on a fork. A fork refuses what a server refuses on a view,
-  with the same error: `Declare`, `Locale`, `FormulaSteps`, `Groups`, `History`, `At`, `Revert`, `Restore`, `Fork`.
+  with the same error: `Declare`, `Unnamed`, `Locale`, `FormulaSteps`, `Groups`, `History`, `At`, `Revert`, `Restore`, `Fork`.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin

@@ -41,7 +41,7 @@ cfg=$tmp/s/cluster.toml
 mkdir -p "$tmp/s/r"
 sed -i "s/127.0.0.1:7400/127.0.0.1:$port/; s/^socket = \"run\"/socket = \"r\"/; /^\[\[database\]\]/,\$d" "$cfg"
 rights=""
-for d in $examples tls local restart files owl know; do
+for d in $examples tls local restart files owl know same1 same2; do
   printf '[[database]]\nname = "%s"\n' "$d" >> "$cfg"
   rights="$rights --database $d=write"
 done
@@ -140,6 +140,12 @@ sleep 1.5
 CEPHEUS_KNOW="cepheus://localhost:$port/know?socket=$tmp/s/r" timeout 120 cesia run --allow native=cepheus,env,read src/know.ce < /dev/null > "$tmp/know.out" 2>&1 || { cat "$tmp/know.out"; exit 1; }
 grep -q '^know: [0-9]* checks passed, 0 failed$' "$tmp/know.out" || { echo "cesia know: a check failed"; cat "$tmp/know.out"; exit 1; }
 echo "cesia know: $(sed -n 's/^know: \([0-9]*\) checks passed, 0 failed$/\1/p' "$tmp/know.out") checks of the knowledge tool's calls at a server"
+
+# one list of calls on a fork and at a server, through the socket and over TCP: the same answers, the same errors
+cp "$root/test/cesia-same.ce" src/same.ce
+CEPHEUS_SAME="cepheus://localhost:$port/same1?socket=$tmp/s/r cepheus://127.0.0.1:$port/same2" timeout 120 cesia run --allow native=cepheus,env,read,net=:0 src/same.ce < /dev/null > "$tmp/same.out" 2>&1 || { cat "$tmp/same.out"; exit 1; }
+grep -q '^same: [1-9][0-9]* answers the same on a fork and at a server, 0 different$' "$tmp/same.out" || { echo "cesia same: a fork and a server differ"; cat "$tmp/same.out"; exit 1; }
+sed -n 's/^same: /cesia same: /p' "$tmp/same.out"
 
 wait $cut || { echo "cesia big: a write whose connection is cut at each try did not end"; cat "$tmp/cut.out"; exit 1; }
 printf 'cut write: unreachable\nthen a find: true\n' | diff - "$tmp/cut.out" || { echo "cesia big: the output through the door differs"; exit 1; }

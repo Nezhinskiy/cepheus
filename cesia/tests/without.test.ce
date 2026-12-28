@@ -1,0 +1,108 @@
+(* Views without some things, and what they rest on: a fact is derived by a rule from facts that are there, or it is
+   not there. What names an expression of an ontology (cepheus.Unnamed), a view's chains and classes once a thing is
+   hidden, a class taken apart, a field of one value. *)
+use cesia/cepheus
+use cesia/cepheus/dl
+use cesia/cepheus/owl
+use std/bug
+use std/list
+use std/result
+use std/value
+
+n(k) = cepheus.New(k)
+Term = cepheus.Kind("term", {Mark: cepheus.Link(many = true), R: cepheus.Link(many = true), Name: cepheus.Text(), Note: cepheus.Text()})
+Page = cepheus.Kind("page", {Title: cepheus.Text(many = true), In: cepheus.Link(many = true), Tag: cepheus.Link(many = true), Main: cepheus.Link(many = true), Size: cepheus.Int()})
+
+defn ontology(rules)
+  (** A is B and (R value X), written as an intersection and a restriction that nobody named: Both and Has. *)
+  db = cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs, Term])?
+  cepheus.Define(list.Concat(rules, dl.El()), db)?
+  [a, b, x, cls] = cepheus.Write([cepheus.Add(n(k), Term.Name, "t$k") for k in 1..4], db)?.Things
+  [both, has] = cepheus.Write([cepheus.Add(a, owl.EquivalentClass, n(1)), cepheus.Add(n(1), owl.Type, cls), cepheus.Add(n(1), owl.IntersectionOf, b),
+    cepheus.Add(n(1), owl.IntersectionOf, n(2)), cepheus.Add(n(2), owl.Type, cls), cepheus.Add(n(2), owl.OnProperty, Term.R), cepheus.Add(n(2), owl.HasValue, x)], db)?.Things
+  result.Ok({Db: db, A: a, B: b, X: x, Both: both, Has: has})
+end
+
+defn under(u, db)
+  (** Is A under B, and is it under the intersection, a class only if something names it? *)
+  one = (c) -> value.IsSome(cepheus.Why([u.A, dl.SubClassOf, c], db)?)
+  [one(u.B), one(u.Both)]
+end
+
+hidden(u) = under(u, cepheus.Suppose(u.Db, without = [u.X])?)
+
+defn isDerivedFactNamesNothing()
+  (** A rule that marks every class of the ontology gives a fact to the intersection too: it stays an expression, in
+      the database and in the view without X, where the axiom goes whole. *)
+  plain = ontology([])?
+  bug.Assert(value.Equal(under(plain, plain.Db), [true, false]), "no rule: the intersection is an expression")
+  bug.Assert(value.Equal(hidden(plain), [false, false]), "no rule: the axiom goes with X")
+  u = ontology([cepheus.Rule("mark", 2, (x, c) -> {Where: [[x, owl.Type, c]], Then: [x, Term.Mark, c]})])?
+  bug.Assert(value.IsSome(cepheus.Why([u.Both, Term.Mark, cepheus.Get(Term, u.Both, u.Db)?.Mark[1]], u.Db)?), "the rule marks it")
+  bug.Assert(value.Equal(under(u, u.Db), [true, false]), "with the rule: the same")
+  value.Equal(hidden(u), [false, false])
+end
+
+defn isUnnamedFieldNamesNothing()
+  (** A fact written about the intersection names it: a class of its own, which the view keeps
+      without the definition that names X. A field marked with
+      Unnamed names nothing, until the mark is taken back. *)
+  u = ontology([])?
+  cepheus.Write([cepheus.Add(u.Both, Term.Note, "seen")], u.Db)?
+  bug.Assert(value.Equal(under(u, u.Db), [true, true]), "a note names it")
+  bug.Assert(value.Equal(hidden(u), [false, true]), "a named class stays, its definition goes with X")
+  cepheus.Unnamed(Term.Note, u.Db)?
+  bug.Assert(value.Equal(under(u, u.Db), [true, false]), "marked: an expression again")
+  bug.Assert(value.Equal(hidden(u), [false, false]), "marked: it goes with X")
+  cepheus.Unnamed([Term.Note], u.Db)?
+  cepheus.Unnamed(Term.Note, u.Db, on = false)?
+  bug.Assert(value.Equal(under(u, u.Db), [true, true]), "the mark taken back")
+  no = cepheus.Unnamed(Term.Note, cepheus.Suppose(u.Db, without = [u.X])?)
+  result.IsErr(no) and no.Error.Code == "invalid"
+end
+
+links(p, db) = cepheus.Find(2, (x, y) -> {Where: [[x, p, y]], Give: {X: x, Y: y}, Sort: [x, y]}, db)?
+
+defn isChainWithoutItsPage()
+  (** In is transitive; a rule that names the hidden page is no rule of the view, and nothing keeps what it gave. *)
+  chain = cepheus.Rule("chain", 3, (x, y, z) -> {Where: [[x, Page.In, y], [y, Page.In, z]], Then: [x, Page.In, z]})
+  db = cepheus.Fork(cepheus.Empty, [Page])?
+  t = cepheus.Write([cepheus.Add(n(k), Page.Title, "p$k") for k in 1..4], db)?.Things
+  cepheus.Write([cepheus.Add(t[2], Page.Tag, t[1]), cepheus.Add(t[4], Page.In, t[1])], db)?
+  cepheus.Define([chain, cepheus.Rule("dept", 1, (x) -> {Where: [[x, Page.Tag, t[1]]], Then: [x, Page.In, t[3]]})], db)?
+  bug.Assert(value.Equal(links(Page.In, db), [{X: t[2], Y: t[3]}, {X: t[4], Y: t[1]}]), "the database")
+  v = cepheus.Suppose(db, without = [t[1]])?
+  bug.Assert(value.Equal(links(Page.In, v), []), "the view: neither the tag's nor the page's")
+  bug.Assert(cepheus.Why([t[2], Page.In, t[3]], v)? == missing, "and no proof of it")
+  cepheus.Undefine(["dept"], db)?
+  value.Equal(links(Page.In, db), [{X: t[4], Y: t[1]}])
+end
+
+defn isClassTakenApart()
+  (** Main has one value (owl.Functional): 7's two values are one thing, so 5's Main and 1's are. Without 7, or once
+      7 Main 5 is taken back, nothing says so. *)
+  db = cepheus.Fork(cepheus.Empty, [Page, owl.Vocabulary])?
+  cepheus.Define(owl.Rl(), db)?
+  cepheus.Write([cepheus.Add(n(1), owl.Property, Page.Main), cepheus.Add(n(1), owl.Functional, true)], db)?
+  t = cepheus.Write([cepheus.Add(n(k), Page.Title, "p$k") for k in 1..7], db)?.Things
+  cepheus.Write([cepheus.Add(t[5], Page.Main, t[4]), cepheus.Add(t[7], Page.Main, t[1]), cepheus.Add(t[1], Page.Main, t[2]), cepheus.Add(t[7], Page.Main, t[5])], db)?
+  bug.Assert(value.Equal(cepheus.Same(t[2], db)?, [t[2], t[4]]) and value.Equal(cepheus.Same(t[1], db)?, [t[1], t[5]]), "two classes")
+  v = cepheus.Suppose(db, without = [t[7]])?
+  bug.Assert(value.Equal(cepheus.Same(t[1], v)?, [t[1]]) and value.Equal(cepheus.Same(t[2], v)?, [t[2]]), "the view without 7")
+  cepheus.Write([cepheus.Retract(t[7], Page.Main, t[5])], db)?
+  value.Equal(cepheus.Same(t[1], db)?, [t[1]]) and value.Equal(cepheus.Same(t[2], db)?, [t[2]])
+end
+
+defn isToldValueStays()
+  (** Size has one value: a page's own, or 0 by a rule when nothing links to it. Hiding the page that links to 2 would
+      give 2 a second value: the view keeps the one written, and says nothing of the other. *)
+  db = cepheus.Fork(cepheus.Empty, [Page])?
+  t = cepheus.Write([cepheus.Add(n(k), Page.Title, "p$k") for k in 1..3], db)?.Things
+  cepheus.Write([cepheus.Add(t[1], Page.In, t[2]), cepheus.Add(t[2], Page.Size, 12), cepheus.Add(t[1], Page.Size, 3)], db)?
+  cepheus.Define([cepheus.Rule("alone", 4, (x, a, y, z) -> {Where: [[x, Page.Title, a], cepheus.Not([y, Page.In, x]), cepheus.Not([x, Page.In, z])], Then: [x, Page.Size, 0]})], db)?
+  sizes = (d) -> [cepheus.Get(Page, x, d)?.Size for x in t]
+  bug.Assert(value.Equal(sizes(db), [3, 12, 0]), "the database")
+  v = cepheus.Suppose(db, without = [t[1]])
+  bug.Assert(result.IsOk(v), "nothing is refused")
+  value.Equal([cepheus.Get(Page, x, v.Value)?.Size for x in [t[2], t[3]]], [12, 0])
+end

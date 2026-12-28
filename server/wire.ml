@@ -693,9 +693,9 @@ let put_request b = function
   | View v ->
     Codec.put_varint b v.db;
     (* the option's byte, 2 more when things are left out: their list follows, so that a request cut anywhere is refused *)
-    Buffer.add_char b (Char.chr ((if v.at = None then 0 else 1) + if v.without = [] then 0 else 2));
+    Buffer.add_char b (Char.chr ((if v.at = None then 0 else 1) + if v.without = [] && v.outside = [] then 0 else 2));
     Option.iter (Codec.put_int b) v.at;
-    if v.without <> [] then begin
+    if v.without <> [] || v.outside <> [] then begin
       Codec.put_varint b (List.length v.without);
       List.iter (Codec.put_varint b) v.without;
       Codec.put_varint b (List.length v.outside);

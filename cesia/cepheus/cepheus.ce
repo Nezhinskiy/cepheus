@@ -603,7 +603,10 @@ At(group, db) = at(db, group)
 
 (** A hypothesis: a fork of db now, these rules defined in it (as Define's) then these operations written (as
     Write's): an Ok of a database handle where everything written stays, read with the rules applied, db untouched.
-    At a server the view is held by the connection, as At's; elsewhere it is a fork in the program's memory.
+    At a server the view is held by the connection, as At's; elsewhere it is a fork in the program's memory. db may be
+    a view itself: the new one starts from it as it is, and stays when it is closed. A view refuses, with an Err of Code
+    "invalid", what is its database's: Declare, Unnamed, Locale, FormulaSteps, the files, the history (Groups, History,
+    At, Revert, Restore) and Fork.
 
       q = cepheus.Suppose(db, [cepheus.Add(lyon, Place.Name, "Lyon")])?
       cepheus.Get(Place, lyon, q)?.Name --> "Lyon"
@@ -620,7 +623,8 @@ At(group, db) = at(db, group)
     Only the things named are left out: the blocks or the files of a page are things of their own, to name too. A rule
     that names one of them is left out as well, and an axiom goes whole (an owl.IntersectionOf without one member would
     say more than the database does). Nothing is deleted: no onDelete follows, and a rule that gives Never does not
-    refuse the view; it judges the operations and the rules given, not what the view lacks.
+    refuse the view; it judges the operations and the rules given, not what the view lacks. A field of one value keeps
+    the value a program wrote: where the rules would now give it another, or two, they give it none.
 
     outside, a list of fields: links whose numbers are those of another database's things (fields declared with
     outside = true: the accounts of a tenant's pages). They are left as they are; a link not listed counts by its
@@ -768,6 +772,20 @@ Locale(db, zone, language) = locale(db, zone, language)
       db = cepheus.Fork(cepheus.Empty)?
       cepheus.FormulaSteps(db, 5000000)? *)
 FormulaSteps(db, steps) = formulaSteps(db, steps)
+
+(** Fields whose facts name nothing. In an ontology, a class expression ("part of the heart", an owl.OnProperty and an
+    owl.SomeValuesFrom) is a thing that nobody named: the reasoner reads it as the expression, and
+    Suppose(db, without = ...) takes the whole expression away with a part of it. A thing with a name is a class of its
+    own, defined by it. What names a thing is a fact a program wrote about it, of any field but those of owl.Vocabulary
+    and of a loaded document; a fact a rule gives names nothing. So a program that keeps something of its own on the
+    expressions (who wrote each, its place on a page) marks these fields: their facts then name nothing.
+
+    fields is a field (as Client.Name) or a list of them; on = false takes the marks back. Ok(nothing), or an Err of
+    Code "invalid". One group; the marks are facts of the database ([x, "cepheus/unnamed", field]), kept for every
+    program that opens it, and the reasoner's facts are derived again when they change.
+
+      cepheus.Unnamed([Axiom.By, Axiom.Place], db)? *)
+Unnamed(fields, db, on = true) = unnamed(db, fields, on)
 
 (** A change of the schema: the field to (as Client.FullName) is the field that was named from (its former name in
     the kind, "Name", or a property's whole name, "person/Name"): its id and its values are kept, the old name stays

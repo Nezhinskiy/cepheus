@@ -142,8 +142,37 @@ reasoner's facts are facts: `Find`, `Get` and `Watch` read them, and they change
 or a type. The package also gives `dl.Unsatisfiable(db)` (the classes no thing can be in) and `dl.Consistent(db)`;
 `Define(dl.El(), db)` without `dl.Vocabulary` declared is an `Err` of Code `"invalid"`.
 `cepheus.Undefine(["dl/el"], db)` turns the reasoner off: its facts go, the axioms stay. A database of an earlier version
-that holds an individual of type `owl:Nothing` may still read as consistent when it is opened: its next write, whatever
-it is, puts `dl.Consistent` right.
+that holds an individual of type `owl:Nothing` may still read as consistent when it opens; it is
+[checked and corrected by itself](operations.md#derived-facts-of-an-older-engine).
+
+### A field that names nothing
+
+A program may keep something of its own on an expression: who wrote it, its place on a page. Such a fact would name the
+expression, which then counts as a class of its own: it gets facts of `dl/SubClassOf`, and `Suppose(db, without = ...)`
+keeps it. `cepheus.Unnamed(fields, db)` marks fields whose facts name nothing. Here an axiom "a hub is a computer with a
+port", whose restriction carries a note:
+
+```cesia norun
+Note = cepheus.Kind("note", {Text: cepheus.Text()})
+Part = cepheus.Kind("part", {Port: cepheus.Link()})
+lab = result.Unwrap(cepheus.Fork(cepheus.Empty, [owl.Vocabulary, dl.Vocabulary, dl.Inputs, Note, Part]))
+result.Unwrap(cepheus.Define(dl.El(), lab))
+fresh(k) = cepheus.New(k)
+[hub, port, some] = result.Unwrap(cepheus.Write([cepheus.Add(fresh(1), owl.SubClassOf, fresh(3)), cepheus.Add(fresh(2), Note.Text, "port"),
+  cepheus.Add(fresh(3), owl.OnProperty, Part.Port), cepheus.Add(fresh(3), owl.SomeValuesFrom, fresh(2)), cepheus.Add(fresh(3), Note.Text, "seen by Ada")], lab)).Things
+under(d) = result.Unwrap(cepheus.Why([hub, dl.SubClassOf, some], d)) != missing
+io.Print(under(lab))
+result.Unwrap(cepheus.Unnamed(Note.Text, lab))
+io.Print(under(lab))
+```
+
+```text
+true
+false
+```
+
+The marks are facts of the database, kept for every program that opens it; `on = false` takes them back. When one
+changes, the reasoner's facts are derived again.
 
 ### A loaded document: owl.Mapping
 
@@ -202,7 +231,9 @@ not, and the reasoner's outputs:
 
 - **A named class** is a thing in a class position that is not an anonymous expression. **An anonymous
   expression** is a thing with a defining fact (`owl/IntersectionOf`, `owl/UnionOf`, `owl/OneOf`, `owl/ComplementOf`,
-  `owl/OnProperty`) and no fact outside the `owl/` vocabulary: no name, no IRI. It is read as its expression wherever
+  `owl/OnProperty`) that nothing names: no name, no IRI, no fact a program wrote about it outside the `owl/`
+  vocabulary. A fact a rule gives names nothing, nor does one of a field the program marked with
+  [`Unnamed`](#a-field-that-names-nothing). An anonymous expression is read as its expression wherever
   it is named (the restriction on findingSite above is ∃findingSite.Heart); a named class with a definition (a name and an
   `owl/IntersectionOf`) is equivalent to it, as OWL's mapping to RDF says.
 - **An ontology loaded from RDF** ([RDF](rdf.md)): a blank node is anonymous and a thing with an IRI

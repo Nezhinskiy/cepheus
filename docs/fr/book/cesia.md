@@ -1422,10 +1422,11 @@ invalid
 Un nom qu'aucune règle ne porte n'est pas une erreur, et quand aucun n'est celui d'une règle, rien n'est écrit ; le nom
 d'une propriété est un `Err` de Code `"invalid"`, et rien n'est retiré. `Undefine(["dl/el"], db)` arrête le reasoner EL.
 
-Quand il ne reste aucune règle, tous les faits que les règles dérivaient partent. C'est aussi la façon de remettre en
-ordre une base écrite par la 0.1.0, si elle tient des faits dérivés que rien ne prouve (`Why` dit d'un tel fait qu'il
-`has no proof`) ou s'il lui en manque : `Undefine` avec les noms de toutes ses règles, puis `Define` avec les mêmes
-règles. Entre les deux groupes, ses faits dérivés ne sont pas là.
+Quand il ne reste aucune règle, tous les faits que les règles dérivaient partent.
+
+Une règle peut nommer une chose par son numéro, tant que cette chose est elle-même : quand une règle ou un programme
+l'a faite la même qu'une autre (`cepheus.Same`), `Define` est un `Err` de Code `"invalid"`, et de même, plus tard, une
+écriture qui ferait d'une chose qu'une règle nomme la même qu'une autre.
 
 ## OWL 2 RL
 
@@ -1952,13 +1953,17 @@ Ok({Due: 100.0, Clear: missing}) Ok({Due: missing, Clear: true})
   commence là ; avant, ses écritures ne gardent rien, comme toute écriture d'un fork.
 - **Suppose** est un fork de la base maintenant, où tout ce qui est écrit reste et où les règles s'appliquent : `Find`,
   `Get` et `Why` le lisent comme ils lisent la base, qui ne change pas. Avec `rules`, elles sont définies d'abord :
-  « que donnerait cette règle ? ».
+  « que donnerait cette règle ? ». Une vue est aussi une base pour `Suppose` : la seconde vue part de la première telle
+  qu'elle est, et reste quand la première est fermée.
+- **Ce qu'une vue refuse**, sur un serveur comme sur un fork (`"invalid"`) : `Declare`, `Unnamed`, `Locale`,
+  `FormulaSteps` et les fichiers, qui sont ceux de sa base ; `Groups`, `History`, `At`, `Revert` et `Restore`, dont
+  l'historique est celui de sa base ; et `Fork`.
 - **Sans certaines choses.** Avec `without` (« sans »), une liste de choses, rien n'est dit d'elles dans la vue : chaque
   fait écrit de l'une d'elles et chaque lien vers l'une sont enlevés d'abord, puis les règles sont définies et les
   opérations écrites ([l'exemple](#une-vue-sans-certaines-choses)).
 - **Sur un serveur**, une vue de `At` ou de `Suppose` est tenue par la connexion : fermez-la avec `Close` une fois
   finie. Elle est fermée après 600 s sans usage, et une connexion en tient 16 au plus (un `Err` de Code `"too_large"`
-  au-delà). Une vue `Suppose` tient 1 000 000 de changements au plus, et toutes les vues d'un serveur 4 000 000
+  au-delà). Une vue `Suppose` tient 1 000 000 de changements au plus (avec ceux de la vue dont elle est faite), et toutes les vues d'un serveur 4 000 000
   (`"too_large"` jusqu'à ce qu'une se ferme).
 - **Revert** défait les faits que les groupes ont affirmés, chacun gardé par un `Expect` de la valeur que le groupe a
   laissée : un fait qu'un groupe plus récent a changé encore est un `Err` de Code `"conflict"` qui nomme ce groupe, et
@@ -2009,6 +2014,10 @@ Lyon 3 Ok({Due: missing, Clear: true})
 - **Une contrainte** (une règle dont le `Then` est `Never`) ne refuse pas la vue : ce que la vue enfreint faute de ces
   choses se lit tel quel, un programme n'y compte donc pas sur ses contraintes. Une contrainte juge ce que `ops` et
   `rules` changent : une opération qui en enfreint une elle-même est un `Err`, comme dans la base.
+- **Une propriété à une valeur** garde, dans la vue, la valeur qu'un programme a écrite. Sans certaines choses, les règles
+  peuvent lui en donner une autre (une valeur par défaut qu'une absence permet maintenant) : la vue n'est pas refusée, et
+  les règles ne donnent alors à cette chose aucune valeur de cette propriété, ni l'une ni l'autre des leurs : une valeur
+  gardée ou choisie parlerait de ce qui est laissé de côté.
 - **Les liens vers une autre base.** Un lien compte par son numéro, quelle que soit sa base. Quand les liens d'un champ
   tiennent les numéros des choses d'une autre base (`outside = true` : les comptes des pages d'un tenant), un compte qui
   a le numéro d'une page laissée de côté partirait aussi : nommez ces champs dans `outside`, comme

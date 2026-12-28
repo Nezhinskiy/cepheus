@@ -325,6 +325,7 @@ type source =
       mutable fhub : Live.hub option;  (* its watches, made at the first *)
       kept : History.kept;
       fro : bool;
+      fview : bool;
     }
 
 type db = {
@@ -348,12 +349,12 @@ let target = function Server s when s.vid > 0 -> s.vid | Server s -> s.cdb.handl
 
 let past_only = "a past view is read-only"
 
+(* a view (At, Suppose), of a server or of a fork: what one refuses the other does, in the same words *)
+let is_view d = match d.src with Server s -> s.vid > 0 | Fork f -> f.fview
+
 (* what a view does not do: it holds no file, declares no kind, sets no clock: its database does *)
 let not_view name d =
-  match d.src with
-  | Server s when s.vid > 0 -> refuse "invalid" "%s: a view's kinds, files and clock are its database's: name the database" name
-  | Fork f when f.fro -> refuse "invalid" "%s: %s" name past_only
-  | _ -> ()
+  if is_view d then refuse "invalid" "%s: a view's kinds, files and clock are its database's: name the database" name
 
 (* handles are never given twice: one no longer in the table was closed *)
 let db_of ctx name = function
@@ -1859,12 +1860,13 @@ let fork ctx a =
       | C.Text "cepheus.Empty" -> Store.fork Resolve.empty
       | v -> (
         let d = db_of ctx name v in
+        if is_view d then refuse "invalid" "a fork starts from Empty, another fork, or a database read on the server's machine; this one is a view (Suppose makes a view of it)";
         match local_state d with
         | Some s -> Store.fork s
         | None -> refuse "invalid" "a fork starts from Empty, another fork, or a database read on the server's machine; this one is read at the server")
     in
     let ks = Array.map (item_of ctx name) (list_of ctx name a.(1)) in
-    let d = { src = Fork { fv = from; fhub = None; kept = History.kept_from from.group; fro = false }; resolved = [||]; vocab = None } in
+    let d = { src = Fork { fv = from; fhub = None; kept = History.kept_from from.group; fro = false; fview = false }; resolved = [||]; vocab = None } in
     declare_items ctx name d ks ~outside:(Array.length a > 2 && bool ctx name a.(2));
     C.ok ctx (C.Handle ("cepheus.database", add dbs d))
   with Refused (code, m) -> failure ctx code m
@@ -1965,8 +1967,12 @@ let change_word : Group.kind -> string = function
   | Now_asserted -> "asserted" | Now_derived -> "unasserted" | Erased -> "erased"
 
 (* the history at a server: of a database, not of a view; protocol 16 *)
-let history_at name (s : Conn.t) vid =
-  if vid > 0 then refuse "invalid" "%s: a view's history is its database's: name the database" name;
+let history_at name d =
+  if is_view d then refuse "invalid" "%s: a view's history is its database's: name the database" name;
+  match d.src with
+  | Fork _ -> ()
+  | Server s ->
+  let s = s.conn in
   if s.cl.spoken < 16 then refuse "invalid" "%s" (Client.no_history s.cl.spoken)
 
 (* the properties a handle knows, by number: its state's schema, or the server's declarations *)
@@ -1988,6 +1994,7 @@ let groups ctx a =
   let name = "cepheus.Groups" in
   try
     let d = db_of ctx name a.(0) in
+    history_at name d;
     let only = bool ctx name a.(2) in
     let fs = C.fields filter_keys (map_of ctx name a.(1)) in
     let opt_int = function C.Missing -> None | v -> Some (int ctx name v) in
@@ -2015,7 +2022,6 @@ let groups ctx a =
           let mine (c : Group.change) = changes <> Wire.Of_things || List.mem c.e things in
           List.map (fun (g : Group.t) -> let l = List.filter mine (Array.to_list g.changes) in { g with changes = Array.of_list l }, List.length l) gs, before)
       | Server s -> (
-        history_at name s.conn s.vid;
         match Conn.read (park ctx) s.conn (Wire.Groups { db = s.cdb.handle; filter; changes }) with
         | Wire.Grouped g -> g.groups, g.before
         | rep -> server_error rep name)
@@ -2039,15 +2045,15 @@ let at ctx a =
   let name = "cepheus.At" in
   try
     let d = db_of ctx name a.(0) in
+    history_at name d;
     let n = int ctx name a.(1) in
     match d.src with
     | Fork f -> (
       match History.at (History.kept_source f.kept f.fv) n with
-      | Ok v -> C.ok ctx (view_handle d (Fork { fv = v; fhub = None; kept = History.kept_from v.group; fro = true }))
+      | Ok v -> C.ok ctx (view_handle d (Fork { fv = v; fhub = None; kept = History.kept_from v.group; fro = true; fview = true }))
       | Error e -> history_failure e
       | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
     | Server s -> (
-      history_at name s.conn s.vid;
       match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = Some n; ops = []; rules = []; without = []; outside = [] }) with
       | Wire.Viewed id -> C.ok ctx (view_handle d (Server { conn = s.conn; cdb = s.cdb; dbname = s.dbname; vid = id; vro = true }))
       | rep -> server_error rep name)
@@ -2078,11 +2084,10 @@ let suppose ctx a =
         | Error e -> refused e
         | exception Pages.Unreadable m -> refuse "damaged" "%s" m
       in
-      C.ok ctx (view_handle d (Fork { fv; fhub = None; kept = History.kept_from fv.group; fro = false }))
+      C.ok ctx (view_handle d (Fork { fv; fhub = None; kept = History.kept_from fv.group; fro = false; fview = true }))
     | Server s -> (
       if s.conn.cl.spoken < 16 then refuse "invalid" "%s" (Client.no_history s.conn.cl.spoken);
-      if s.vid > 0 then refuse "invalid" "%s: a view of a view: name the database" name;
-      match Conn.call (park ctx) s.conn (Wire.View { db = s.cdb.handle; at = None; ops = []; rules = []; without; outside }) with
+      match Conn.call (park ctx) s.conn (Wire.View { db = target d.src; at = None; ops = []; rules = []; without; outside }) with
       | Wire.Viewed id -> C.ok ctx (view_handle d (Server { conn = s.conn; cdb = s.cdb; dbname = s.dbname; vid = id; vro = false }))
       | rep -> server_error rep name)
   with Refused (code, m) -> failure ctx code m
@@ -2096,6 +2101,7 @@ let revert ctx a =
   let name = "cepheus.Revert" in
   try
     let d = db_of ctx name a.(0) in
+    history_at name d;
     let ns = ints ctx name a.(1) in
     let partial = bool ctx name a.(2) and by = int ctx name a.(3) and why = text ctx name a.(4) in
     if ns = [] then refuse "invalid" "%s: a revert of no group" name;
@@ -2107,7 +2113,6 @@ let revert ctx a =
         | Ok (ops, r) -> let group, things = commit ctx d ~by ~why ops in { group; things }, r
         | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
       | Server s -> (
-        history_at name s.conn s.vid;
         match Conn.call (park ctx) s.conn (Wire.Revert { db = s.cdb.handle; groups = ns; partial; by; why }) with
         | Wire.Reverted v -> v.receipt, { reverted = v.reverted; skipped = v.skipped; kept = v.kept }
         | rep -> server_error rep name)
@@ -2124,6 +2129,7 @@ let restore ctx a =
   let name = "cepheus.Restore" in
   try
     let d = db_of ctx name a.(0) in
+    history_at name d;
     let things = ints ctx name a.(1) in
     let n = int ctx name a.(2) and by = int ctx name a.(3) and why = text ctx name a.(4) in
     if things = [] then refuse "invalid" "%s: a restore of no thing" name;
@@ -2135,7 +2141,6 @@ let restore ctx a =
         | Ok ops -> fst (commit ctx d ~by ~why ops)
         | exception Resolve.Fail e -> let code, m = resolve_code e in refuse code "%s" m)
       | Server s -> (
-        history_at name s.conn s.vid;
         match Conn.call (park ctx) s.conn (Wire.Restore { db = s.cdb.handle; things; group = n; by; why }) with
         | Wire.Receipt r -> r.group
         | rep -> server_error rep name)
@@ -2974,6 +2979,43 @@ let formula_steps ctx a =
     C.ok ctx C.Missing
   with Refused (code, m) -> failure ctx code m
 
+(* Unnamed: fields whose facts name nothing (Resolve.unnamed), in one group *)
+let unnamed ctx a =
+  let name = "cepheus.Unnamed" in
+  try
+    let d = db_of ctx name a.(0) in
+    not_view name d;
+    let on = bool ctx name a.(2) in
+    let fields = List.map (property_of ctx name) (Array.to_list (match a.(1) with C.List _ -> list_of ctx name a.(1) | v -> [| v |])) in
+    let ids () = List.map (fun (k, i) -> (resolve_kind d k).ids.(i)) fields in
+    let rec go tries =
+      let ops =
+        match local_state d, d.src with
+        | Some v, _ -> (match Resolve.unnamed v ~on (ids ()) with Ok ops -> ops | Error m -> refuse "invalid" "%s" m)
+        | None, Server s -> (
+          match Client.declare_via (conn_via ctx s.conn s.cdb) s.dbname [ Schema.unnamed_prop ] with
+          | Error e -> refuse e.code "%s" e.message
+          | Ok (cdb, l) -> (
+            s.cdb <- cdb;
+            let q = List.hd l in
+            let query = { Query.vars = 2; where = [ { Query.e = Var 0; p = q; v = Var 1 } ]; ranges = [] } in
+            match Conn.read (park ctx) s.conn (Wire.Find { db = cdb.handle; query; select = Wire.Give [| 0; 1 |]; extra = []; order = Question.Top.none; timeout = 0 }) with
+            | Wire.Rows rw ->
+              let id = function Value.Link x | Value.Int x -> x | _ -> -1 in
+              let had = List.filter_map (function [| x; p |] -> Some (id x, id p) | _ -> None) rw.rows in
+              Resolve.unnamed_ops ~q ~had ~on (ids ())
+            | rep -> server_error rep name))
+        | None, Fork _ -> []
+      in
+      if ops <> [] then
+        match commit ctx d ~by:0 ~why:"cepheus: unnamed" ops with
+        | _ -> ()
+        | exception Refused ("conflict", _) when tries > 0 -> go (tries - 1)
+    in
+    go 8;
+    C.ok ctx C.Missing
+  with Refused (code, m) -> failure ctx code m
+
 (* ---- the formula language: its functions, and a formula evaluated for a preview ---- *)
 
 let function_keys = C.keys [| "Name"; "Category"; "Min"; "Max"; "Volatile" |]
@@ -3247,7 +3289,7 @@ let () =
       "watch", 3, 4, watch; "next", 1, 1, next; "define", 2, 2, define; "undefine", 2, 2, undefine; "put", 9, 9, put; "read", 5, 5, read;
       "delete", 5, 5, delete; "erase", 2, 5, erase; "same", 2, 2, same_of; "snippet", 4, 4, snippet; "sparql", 3, 4, sparql;
       "sparqlUpdate", 3, 3, sparql_update; "changeStart", 2, 2, change_start; "changeStep", 1, 1, change_step;
-      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "formulaSteps", 2, 2, formula_steps; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
+      "changeGive", 2, 2, change_give; "declare", 2, 3, declare; "schema", 1, 1, schema; "locale", 3, 3, locale; "formulaSteps", 2, 2, formula_steps; "unnamed", 3, 3, unnamed; "functions", 0, 0, functions; "evaluate", 3, 3, evaluate;
       "predicate", 4, 4, predicate; "thingOf", 2, 2, thing_iri; "iriOf", 2, 2, iri_of; "why", 3, 3, why;
       "groups", 3, 3, groups; "at", 2, 2, at; "suppose", 3, 3, suppose; "revert", 5, 5, revert; "restore", 5, 5, restore;
       "rdfLoad", 8, 8, rdf_load; "rdfLoads", 1, 1, rdf_loads; "rdfDump", 5, 5, rdf_dump;

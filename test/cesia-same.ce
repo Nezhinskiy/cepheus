@@ -1,0 +1,154 @@
+(** A program's tests run on a fork (cepheus.Fork), its users on a server: what one accepts or refuses, the other must,
+    with the same error. One list of calls, made on a fork and at a server given the same facts, answered through the
+    socket (local reads) and over TCP; each answer (a value, or an Err's Code and Message) is compared.
+
+    CEPHEUS_SAME="cepheus://... cepheus://..." CEPHEUS_TOKEN=... cesia run --allow native=cepheus,env,read src/same.ce
+
+    The calls a fork cannot have are not in the list: files (Put, Read), a memory database's (Expire), the server's own
+    (AddDatabase, ListDatabases, Status), a Fork of a database read at a server, and a past older than the fork's first
+    history request, from which on it keeps its groups. *)
+use deps/www-celestial/cepheus/cesia/cepheus
+use deps/www-celestial/cepheus/cesia/cepheus/formula
+use std/io
+use std/list
+use std/result
+use std/sys
+use std/text
+use std/value
+
+Page = cepheus.Kind("page", {Title: cepheus.Text(many = true), In: cepheus.Link(many = true), By: cepheus.Link(many = true), Size: cepheus.Int()})
+Marked = cepheus.Kind("marked", {Of: cepheus.Link(many = true)})
+Late = cepheus.Kind("late", {Name: cepheus.Text()})
+
+n(k) = cepheus.New(k)
+inside = cepheus.Rule("inside", 3, (x, y, z) -> {Where: [[x, Page.In, y], [y, Page.In, z]], Then: [x, Page.In, z]})
+bad = cepheus.Rule("bad", 2, (x, y) -> {Where: [[x, Page.In, y]], Then: [x, Page.Size, y]})
+two = cepheus.Rule("two", 2, (x, y) -> {Where: [[x, Page.Title, y]], Then: cepheus.Never})
+titles(d) = cepheus.Find(2, (x, y) -> {Where: [[x, Page.Title, y]], Give: {X: x, Y: y}, Sort: [x, y]}, d)
+links(d) = cepheus.Find(2, (x, y) -> {Where: [[x, Page.In, y]], Give: {X: x, Y: y}, Sort: [x, y]}, d)
+
+defn seed(db)
+  (** The facts both are given; a fork keeps its history from its first request on: this one. *)
+  cepheus.Groups({Limit: 1}, db)!
+  t = cepheus.Write([cepheus.Add(n(1), Page.Title, "a"), cepheus.Add(n(2), Page.Title, "b"), cepheus.Add(n(3), Page.Title, "c"), cepheus.Add(n(4), Page.Title, "d"),
+    cepheus.Add(n(1), Page.In, n(2)), cepheus.Add(n(2), Page.In, n(3)), cepheus.Add(n(3), Page.In, n(4)), cepheus.Add(n(4), Marked.Of, n(1))], db)!.Things
+  cepheus.Define([inside], db)!
+  t
+end
+
+(** An answer to compare: an Ok's value ("ok" for a handle), an Err's Code and Message. *)
+defn told(r)
+  if result.IsErr(r)
+    return "$(r.Error.Code): $(r.Error.Message)"
+  end
+  "ok"
+end
+
+defn answer(r)
+  if result.IsErr(r)
+    return told(r)
+  end
+  "ok $(r.Value)"
+end
+
+(** What a view answers, then closed. *)
+defn viewed(r, ask)
+  if result.IsErr(r)
+    return told(r)
+  end
+  a = ask(r.Value)
+  cepheus.Close(r.Value)
+  a
+end
+
+defn calls(db, t)
+  [a, b, c, d] = t
+  s = (without) -> cepheus.Suppose(db, without = without)
+  on = (ask) -> viewed(s([b]), ask)
+  past = (ask) -> viewed(cepheus.At(cepheus.Groups({Limit: 1}, db)!.Groups[1].Group, db), ask)
+  each = (name, ask) -> [["$name on a view", on(ask)], ["$name on a past view", past(ask)]]
+  list.Concat([
+    ["links", answer(links(db))],
+    ["a view without", on(v -> answer(links(v)))],
+    ["a view without its titles", on(v -> answer(titles(v)))],
+    ["a view of a view", on(v -> viewed(cepheus.Suppose(v, without = [c]), w -> answer(links(w))))],
+    ["a view of a view, its first closed", told(result.Ok(nested(db, b, c)))],
+    ["a view of a view with writes", on(v -> viewed(cepheus.Suppose(v, [cepheus.Add(a, Page.In, d)]), w -> answer(links(w))))],
+    ["a view of a past view", past(v -> viewed(cepheus.Suppose(v, without = [c]), w -> answer(links(w))))],
+    ["a write on a view", on(v -> "$(told(cepheus.Write([cepheus.Add(a, Page.In, c)], v))) $(answer(links(v)))")],
+    ["a write of a second value", told(cepheus.Write([cepheus.Add(a, Page.Size, 1), cepheus.Add(a, Page.Size, 2)], db))],
+    ["a rule on a view", on(v -> told(cepheus.Define([bad], v)))],
+    ["a constraint on a view", on(v -> told(cepheus.Define([two], v)))],
+    ["a rule undefined on a view", on(v -> "$(told(cepheus.Undefine(["inside"], v))) $(answer(links(v)))")],
+    ["a constraint", told(cepheus.Define([two], db))],
+    ["a view that a constraint refuses", viewed(cepheus.Suppose(db, rules = [two]), v -> "made")],
+    ["a view with a wrong operation", viewed(cepheus.Suppose(db, [cepheus.Add(99999999, Page.Title, "x")]), v -> "made")],
+    ["without a property", viewed(s([16]), v -> "made")],
+    ["without a thing not there", viewed(s([99999999]), v -> answer(links(v)))],
+    ["without a new thing", viewed(s([n(1)]), v -> "made")],
+    ["outside, unmarked", viewed(cepheus.Suppose(db, without = [b], outside = [Page.By]), v -> "made")],
+    ["outside alone, unmarked", viewed(cepheus.Suppose(db, outside = [Page.By]), v -> "made")],
+    ["outside, a text", viewed(cepheus.Suppose(db, outside = [Page.Title]), v -> "made")],
+    ["why", told(cepheus.Why([a, Page.In, d], db))],
+    ["why of nothing", answer(cepheus.Why([d, Page.In, a], db))],
+    ["At of a group to come", told(cepheus.At(1000000, db))],
+    ["Groups past its limit", told(cepheus.Groups({Limit: 100000}, db))],
+    ["Revert of nothing", told(cepheus.Revert([], db))],
+    ["Revert of a group to come", told(cepheus.Revert(1000000, db))],
+    ["Restore to a group to come", told(cepheus.Restore([a], 1000000, db))],
+    ["Undefine of no rule", told(cepheus.Undefine(["none"], db))],
+    ["a zone of nowhere", told(cepheus.Locale(db, "Mars/Olympus", "fr"))],
+    ["too few steps", told(cepheus.FormulaSteps(db, 0))],
+    ["Dump of a view", on(v -> told(cepheus.Dump("nt", v)))],
+    ["Schema of a view", on(v -> answer(cepheus.Schema(v)))],
+    ["Get on a view", on(v -> answer(cepheus.Get(Page, b, v)))]
+  ], list.Flatten([
+    each("Declare", v -> told(cepheus.Declare([Late], v))),
+    each("Declare of what is there", v -> told(cepheus.Declare([Page], v))),
+    each("Locale", v -> told(cepheus.Locale(v, "Europe/Paris", "fr"))),
+    each("FormulaSteps", v -> told(cepheus.FormulaSteps(v, 1000))),
+    each("Unnamed", v -> told(cepheus.Unnamed(Page.By, v))),
+    each("Groups", v -> told(cepheus.Groups({Limit: 1}, v))),
+    each("History", v -> told(cepheus.History([a], v))),
+    each("At", v -> told(cepheus.At(3, v))),
+    each("Revert", v -> told(cepheus.Revert(3, v))),
+    each("Restore", v -> told(cepheus.Restore([a], 3, v))),
+    each("Fork", v -> told(cepheus.Fork(v))),
+    each("Write", v -> told(cepheus.Write([cepheus.Add(a, Page.Title, "z")], v))),
+    each("Insert", v -> told(cepheus.Insert(Page, {Title: ["z"]}, v))),
+    each("Delete", v -> told(cepheus.Delete(Page, d, v))),
+    each("Define", v -> told(cepheus.Define([inside], v))),
+    each("Why", v -> told(cepheus.Why([c, Page.In, d], v))),
+    each("Evaluate", v -> answer(formula.Evaluate(formula.Call("+", [1, 2]), db = v))),
+    each("Schema", v -> told(cepheus.Schema(v)))
+  ]))
+end
+
+(** A view of a view read after the one it was made of is closed. *)
+defn nested(db, b, c)
+  v = cepheus.Suppose(db, without = [b])!
+  w = cepheus.Suppose(v, without = [c])!
+  cepheus.Close(v)
+  l = links(w)!
+  cepheus.Close(w)
+  l
+end
+
+fork = cepheus.Fork(cepheus.Empty, [Page, Marked])!
+here = calls(fork, seed(fork))
+failed = 0
+passed = 0
+for url in text.Split(" ", sys.Env("CEPHEUS_SAME"))
+  db = cepheus.Connect(url, [Page, Marked], token = sys.Env("CEPHEUS_TOKEN"), ca = sys.Env("CEPHEUS_CA"))!
+  there = calls(db, seed(db))
+  for i in 1..value.Len(here)
+    if here[i][2] == there[i][2]
+      passed += 1
+    else
+      failed += 1
+      io.Print("same: $(here[i][1]): FAILED\n  a fork:   $(here[i][2])\n  a server: $(there[i][2])")
+    end
+  end
+  cepheus.Close(db)
+end
+io.Print("same: $passed answers the same on a fork and at a server, $failed different")
