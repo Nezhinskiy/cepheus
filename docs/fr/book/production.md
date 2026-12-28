@@ -440,6 +440,8 @@ database.shop.runs_bytes: 6735456
 database.shop.merges: 1
 database.shop.merge_us_sum: 207384
 database.shop.merge_bytes: 2678640
+database.shop.derived_since: 1
+database.shop.derived_room_bytes: 0
 database.shop.questions: 18004
 database.shop.questions_slow: 4
 database.shop.question_us_sum: 6640904
@@ -485,6 +487,7 @@ database.shop.write_samples: 571
 | `disk.free_bytes`, `.size_bytes` | le système de fichiers du dossier des données : les octets libres pour l'utilisateur du serveur (le `f_bavail` de statvfs), et sa taille | sous les `runs_bytes` de la plus grande base plus un jour de journal : un merge complet tient ses runs en double pendant qu'il tourne ([espace disque](operations.md#lespace-disque-et-les-merges)) |
 | `database.NAME.journal_bytes`, `.runs_bytes` | les octets des segments de son journal et de ses runs, lus sur le disque à chaque status (un stat par fichier) | le journal grandit pour toujours ; les runs à peu près une fois les données |
 | `database.NAME.merges`, `.merge_us_sum`, `.merge_bytes` | depuis le démarrage : les merges installés, leur temps ensemble en microsecondes (celui d'un merge en arrière-plan, de son début à son rattrapage), et les octets des runs qu'ils ont écrits | un temps moyen par merge qui ne cesse de grandir à `merge_bytes` égal par merge : le disque |
+| `database.NAME.derived_since`, `.derived_room_bytes` | le groupe à partir duquel les faits que donnent ses règles sont de ce moteur, 0 tant qu'ils peuvent être d'une autre version (ils sont vérifiés en arrière-plan ; sur une replica, c'est son primary qui le fait) ; et les octets libres que leur correction attend, 0 quand rien n'attend ([les faits d'un moteur plus ancien](operations.md#les-faits-dérivés-dun-moteur-plus-ancien)) | `.derived_room_bytes` au-dessus de 0 : faire cette place sur le disque |
 | `database.NAME.questions`, `.questions_slow`, `.question_us_sum` | depuis le démarrage : les questions répondues au serveur (un Find, la première réponse d'un watch ; pas les lectures locales d'un programme), celles qui ont pris `slow_ms` ou plus, et leur temps ensemble, en microsecondes | un rythme de `questions_slow` : leurs lignes du log disent lesquelles ([les questions lentes](#les-questions-et-les-écritures-lentes)) |
 | `database.NAME.question_us_p50`, `_p99`, `_max`, `.question_samples` | sur la fenêtre : le temps au serveur en microsecondes, de la requête lue à la réponse codée, de la question médiane (p50 : la moitié des questions ont pris moins), du 99e percentile (p99 : 99 sur 100 ont pris moins) et de la plus lente, à 1/32 près au-dessus (3,1 %) ; et combien de questions tient la fenêtre (0 : les temps valent 0) | un p99 qui grandit alors que `question_samples` reste le même : des questions qui lisent plus, ou une machine qui a moins |
 | `database.NAME.writes`, `.writes_slow`, `.write_us_sum`, `.write_us_p50`, `_p99`, `_max`, `.write_samples` | la même chose pour les écritures, de la requête lue à la réponse codée une fois son groupe durable : l'attente du writer, le fsync et le commit buffer y sont (une écriture répondue de nouveau depuis la table de sa session, ou refusée avant le writer, n'est pas comptée) | un p99 qui grandit : les fsyncs du disque (comparez `commit_buffer.frames` / `.rounds`), la bascule d'un merge, ou de grands groupes |

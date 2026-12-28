@@ -241,13 +241,19 @@ with those it holds.
 - **Nothing to do, and nothing stops**: the database serves meanwhile, with the facts it had, and a group installs the
   difference at once, so a reader sees the old facts or the right ones, never half of them. A group with no difference is
   not written.
-- **What was wrong is said**: `Cepheus.notes`, and a line of the server's log, `4 derived facts another version of the
+- **What was wrong is said**, once it is on the disk: `Cepheus.notes`, and a line of the server's log, `4 derived facts another version of the
   engine had written wrongly were corrected at group 22`.
 - **Once**: the next opens find the file. It costs what defining all the rules costs, and the memory for it.
 - **In a cluster** the server that takes the writes does it, and the others get the group. A replica that is promoted, or
   a follower that becomes the leader, checks once more.
 - **A program** that opens a database and closes it at once waits for it in its first `Cepheus.close`. A server that
   stops does not wait, and begins again at its next start.
+- **A disk almost full**: the group is written only when the disk has room for three times its size and 1 MiB more: the
+  group, the run a merge makes of it, and as much left for the writes. With less, nothing is written, the database
+  serves and takes writes as before, with the facts it had, and a note and the log say how many bytes are needed
+  (`its derived facts, written by another version of the engine, stay as they are until the disk has room: ...`).
+  A server corrects them by itself once the room is there, a program at its next open. `cepheus status` tells it:
+  `database.NAME.derived_room_bytes`, the free bytes waited for, and `database.NAME.derived_since`, 0 until then.
 - **Refused**: when the rules refuse what is told (a constraint broken, two values of a property of one value, a plugin
   that is missing), the facts stay as they are, and a note says so at each open.
 

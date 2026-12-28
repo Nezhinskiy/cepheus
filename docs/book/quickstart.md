@@ -224,6 +224,8 @@ database.main.runs_bytes: 0
 database.main.merges: 0
 database.main.merge_us_sum: 0
 database.main.merge_bytes: 0
+database.main.derived_since: 1
+database.main.derived_room_bytes: 0
 database.main.questions: 1
 database.main.questions_slow: 0
 database.main.question_us_sum: 77

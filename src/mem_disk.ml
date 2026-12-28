@@ -114,6 +114,7 @@ let disk t =
     lock = (fun p -> lk (fun () -> if Hashtbl.mem t.locks p then false else (Hashtbl.replace t.locks p (); true)));
     unlock = (fun p -> lk (fun () -> Hashtbl.remove t.locks p));
     now = (fun () -> int_of_float (Unix.gettimeofday () *. 1000.));
+    free = (fun _ -> max_int);
     parallel = true;
   }
 

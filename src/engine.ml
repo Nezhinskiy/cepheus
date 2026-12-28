@@ -78,6 +78,9 @@ type t = {
   mutable sound : int;
       (* the group from which the rules' derived facts are this engine's (Derived), 0 when they may be another's: they
          are then derived again, in the background (Recheck) *)
+  mutable short : int;
+      (* the free bytes that writing what a Recheck corrects needs, when the disk had fewer: it is tried again once it has
+         them; 0: nothing waits for room *)
   at : Journal.position Atomic.t;  (* the journal's end after the last durable frame: where a merge's replay starts *)
   mutable merged : int;  (* the group of the newest run *)
   closed : bool Atomic.t;  (* close ran: a second one does nothing *)
@@ -885,7 +888,7 @@ let stamp ?(at = -1) t =
   with Disk.Io _ -> ()
 
 (* the derived facts are this engine's from group [n] on (0: no longer known to be) *)
-let sound_from t n = t.sound <- n; stamp t
+let sound_from t n = t.sound <- n; t.short <- 0; stamp t
 
 (* Opens or creates the database in [dir]: recovery = newest snapshot that checks, then the journal after it.
    [buffer]: the database is opened by a server whose commit buffer (Wal) will force its journal; given the database's
@@ -1040,7 +1043,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         if !v.wide && not wide then write_meta disk dir id ~wide:true;
         let sound = if fresh then 1 else Derived.sound (Derived.read disk dir) ~clean ~group:!v.group in
         let t =
-          { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes; sound;
+          { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes; sound; short = 0;
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
             merged_runs = Atomic.make 0; due_merges = Atomic.make 0; light = 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
             provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; keys_left = []; on_erase;
@@ -1119,6 +1122,7 @@ let close t =
 type req = {
   mutable w : Resolve.op list * int * string;  (* emptied once a large group is mapped: see [prepare] *)
   recheck : bool;  (* no write: every derived fact again (Recheck) *)
+  mutable fixed : int;  (* the facts its group corrects, said by the syncer once the group is durable *)
   mutable handed : bool;  (* in a batch the syncer has: the syncer answers it, never the writer *)
   mutable res : (receipt, error) result option;
   rm : Mutex.t;
@@ -1127,7 +1131,7 @@ type req = {
 
 (* a request nobody has answered: the one way to make one, here and in the server ([rm], [rc]: the caller's own, when
    it waits for several) *)
-let request ?(rm = Mutex.create ()) ?(rc = Condition.create ()) ?(recheck = false) w = { w; recheck; handed = false; res = None; rm; rc }
+let request ?(rm = Mutex.create ()) ?(rc = Condition.create ()) ?(recheck = false) w = { w; recheck; fixed = 0; handed = false; res = None; rm; rc }
 
 (* Recheck: every derived fact again (Reason.recheck), as a change of the rules, and the difference written as one group,
    none when there is none. Apply: a replica's frame from its primary, or a Raft cluster's frame of another leader: [req]'s result once it is
@@ -1668,6 +1672,33 @@ let force_batch l (b : batch) =
     r
   end
 
+(* a Recheck's end, once it is answered. Its group is durable: what it corrected is said, and the derived facts are this
+   engine's from it on; said before, a correction the disk had no room for was told and lost. The disk lacks its room:
+   said, and tried again when it has it (Tidy) or at the next open. What the rules refuse as they stand (two values of a
+   one-valued property, a constraint) is said, and the facts stay as they are; a write or another leader in its way has
+   it tried again *)
+let recheck_ended l r res =
+  let t = l.e in
+  let say m =
+    if not (List.mem m t.notes) then begin
+      t.notes <- t.notes @ [ m ];
+      prerr_endline (Printf.sprintf "cepheus: %s: %s" t.dir m)
+    end
+  in
+  match res with
+  | _ when not r.recheck -> ()
+  | Some (Ok { group; _ }) ->
+    if r.fixed > 0 then begin
+      sound_from t group;
+      say (Printf.sprintf "%d derived facts another version of the engine had written wrongly were corrected at group %d" r.fixed group)
+    end
+  | Some (Error (Conflict _)) -> l.checking <- false
+  | Some (Error e) when is_not_leader e -> l.checking <- false
+  | Some (Error Closed) | None -> ()
+  | Some (Error e) when t.short > 0 ->
+    say (Printf.sprintf "its derived facts, written by another version of the engine, stay as they are until the disk has room: %s" (message e))
+  | Some (Error e) -> say ("its derived facts, written by another version of the engine, stay as they are: derived again, they are refused: " ^ message e)
+
 let syncer l () =
   let go = ref true in
   while !go do
@@ -1684,7 +1715,8 @@ let syncer l () =
         | r -> r
         | exception e -> let e = broken l.e "syncer" e in Array.map (function Ok _ -> Error e | r -> r) b.results
       in
-      Array.iteri (fun i r -> deliver r results.(i)) reqs;
+      (* a Recheck's end is told before its caller goes on: it may close the database *)
+      Array.iteri (fun i r -> recheck_ended l r (Some results.(i)); deliver r results.(i)) reqs;
       Mutex.lock l.sm;
       l.syncing <- false;
       Condition.broadcast l.c_sync;
@@ -1888,11 +1920,18 @@ let new_text = Conflict "the change met a text the writer had not interned"
 (* a Recheck that found every derived fact right: no group *)
 exception Nothing
 
-(* what a Recheck corrected, said once: the group and how many facts *)
-let corrected t n k =
-  let m = Printf.sprintf "%d derived facts another version of the engine had written wrongly were corrected at group %d" k n in
-  t.notes <- t.notes @ [ m ];
-  prerr_endline (Printf.sprintf "cepheus: %s: %s" t.dir m)
+(* A Recheck's group of [k] facts, [size] bytes: refused past the frame limit, and when the disk lacks the room, before anything is written. A frame
+   that does not fit ends the writes until the next open, and nobody asked for this one: a database whose owner did
+   nothing must serve and write as it did. Room for the frame, for the run a merge makes of it, and as much left. *)
+let room_for t k size =
+  let need = (3 * size) + (1 lsl 20) in
+  let free = t.disk.free t.dir in
+  if size > !frame_limit then Error (too_large size)
+  else if free >= need then Ok ()
+  else begin
+    t.short <- need;
+    Error (Io (Printf.sprintf "%d derived facts to correct need %d bytes free on the disk, which has %d" k need free))
+  end
 
 (* a Recheck by the writer itself, when the rules compute texts the database lacks (the background interns none): the
    questions go on, the writes wait for it *)
@@ -1917,14 +1956,13 @@ let recheck_here l r =
   | Ok (v, g, things) ->
     let body = Buffer.create 4096 in
     Group.encode body g;
-    if Buffer.length body > !frame_limit then deliver r (Error (too_large (Buffer.length body)))
-    else begin
+    match room_for t !found (Buffer.length body) with
+    | Error e -> deliver r (Error e)
+    | Ok () ->
       t.working <- v;
-      corrected t n !found;
-      sound_from t n;
+      r.fixed <- !found;
       hand l { results = [| Ok { group = n; things } |]; groups = [ g ]; rest = []; body; first = n; count = 1; after = v; runs = [];
                pending = None; large = large_group g; own = true; change = None } [| r |]
-    end
 
 (* The change's install, by the writer: the groups logged since the background was ready, the asserted part again
    against the working view (its Expects; the same as the build's, or Conflict), the frame (the asserted changes in
@@ -1978,7 +2016,7 @@ let install_change l ch (b : built) =
         let nr = match b.run with Some ro -> ro.facts.n - ro.nt | None -> 0 in
         let nd = nt + nr in
         if ch.creq.recheck && nd = 0 && first = [] then raise Nothing;
-        if ch.creq.recheck then corrected t n nd;
+        ch.creq.fixed <- nd;
         if nd > b.limit then raise (Interfered (Invalid (Printf.sprintf "a change of the rules or the ontology derived more than %d facts" b.limit)));
         let de = Array.make nt 0 and dp = Array.make nt 0 and dw = Array.make nt 0 and ds = Array.make nt 0 in
         let i = ref 0 in
@@ -2026,17 +2064,21 @@ let install_change l ch (b : built) =
             [ n, fun () -> Array.init nr (fun j -> let x = row j in let p = Bulk.prop f x in { Group.kind = Derived; e = Bulk.thing f x; p; v = value p (Bulk.word f x) }) ]
           | _ -> Group.encode body g; []
         in
-        if Buffer.length body > !frame_limit then Error (too_large (Buffer.length body))
-        else begin
+        match
+          if ch.creq.recheck then room_for t ch.creq.fixed (Buffer.length body)
+          else if Buffer.length body > !frame_limit then Error (too_large (Buffer.length body))
+          else Ok ()
+        with
+        | Error e -> Error e
+        | Ok () ->
           t.working <- v;
           Option.iter (fun ro -> Mutex.protect t.pm (fun () -> t.provisional <- (ro.r, ro.file) :: t.provisional); Atomic.incr runs_installed) b.run;
           Atomic.incr changes_done;
           hand l { results = [| Ok { group = n; things = temps } |]; groups = [ g ]; rest; body; first = n; count = 1; after = v; runs = [];
                    pending = None; large = large_group g; own = true; change = None } [| ch.creq |];
           Ok ()
-        end
     with
-    | Ok () -> Histogram.record install_us (Journal.clock () - t0); if ch.creq.recheck then sound_from t t.working.group
+    | Ok () -> Histogram.record install_us (Journal.clock () - t0)
     | Error e -> drop_run t b; deliver ch.creq (Error e)
     | exception Nothing -> drop_run t b; sound_from t t.working.group; deliver ch.creq (Ok { group = t.working.group; things = [] })
     | exception Interfered e when ch.creq.recheck && e == new_text -> drop_run t b; recheck_here l ch.creq
@@ -2052,23 +2094,11 @@ let install_change l ch (b : built) =
 let recheck_why = "cepheus: derived again"
 
 let recheck_due l =
+  if l.e.short > 0 && l.e.disk.free l.e.dir >= l.e.short then (l.e.short <- 0; l.checking <- false);
   if l.e.sound = 0 && (not l.checking) && (not l.replica) && l.e.stopped = None && ((not l.raft) || l.leads ()) then begin
     l.checking <- true;
     l.waiting <- l.waiting @ [ (request ~recheck:true ([], 0, recheck_why), l.e.working) ]
   end
-
-(* [r]'s end: what the rules refuse as they stand (two values of a one-valued property, a constraint) is said, and
-   the facts stay as they are; a write or another leader in its way has it tried again *)
-let recheck_ended l r =
-  match r.res with
-  | Some (Error (Conflict _)) when r.recheck -> l.checking <- false
-  | Some (Error e) when r.recheck && is_not_leader e -> l.checking <- false
-  | Some (Error Closed) | Some (Ok _) | None -> ()
-  | Some (Error e) when r.recheck ->
-    let m = "its derived facts, written by another version of the engine, stay as they are: derived again, they are refused: " ^ message e in
-    l.e.notes <- l.e.notes @ [ m ];
-    prerr_endline (Printf.sprintf "cepheus: %s: %s" l.e.dir m)
-  | Some (Error _) -> ()
 
 (* the change in the background, if it is done: installed or answered; else the next waiting one started, when no
    merge is in flight. A start interns the change's texts into the working view, then forks it. *)
@@ -2088,7 +2118,7 @@ let rec poll_change l =
        | Built b -> install_change l ch b
        | Ended e -> deliver ch.creq (Error e));
       l.held <- None;
-      recheck_ended l ch.creq;
+      if not ch.creq.handed then recheck_ended l ch.creq ch.creq.res;
       Option.iter (fun join -> join ()) ch.cdom;
       poll_change l)
   | None -> (

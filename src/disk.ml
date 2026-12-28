@@ -20,10 +20,14 @@ type t = {
   lock : string -> bool;
   unlock : string -> unit;
   now : unit -> int;
+  free : string -> int;  (* the bytes a folder's file system can still take; max_int when it does not say *)
   parallel : bool;
 }
 
 (* ---- The real file system ---- *)
+
+(* the free bytes (for this program's user) and the size of the file system that holds a path; raises Unix_error *)
+external statvfs : string -> int * int = "cepheus_statvfs"
 
 let table : (int, Unix.file_descr * string) Hashtbl.t = Hashtbl.create 16
 let next = ref 1
@@ -166,6 +170,7 @@ let real =
                | None -> ())
             | None -> ()));
     now = (fun () -> int_of_float (Unix.gettimeofday () *. 1000.));
+    free = (fun d -> try fst (statvfs d) with Unix.Unix_error _ -> max_int);
     parallel = true;
   }
 

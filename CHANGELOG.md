@@ -37,7 +37,9 @@ For Celestial's knowledge tool:
   derived again, instead of retracted one by one.
 - A database whose derived facts an engine before this one wrote is checked by itself at its first open, beside the
   reads and the writes: they are derived again from what is told, and what was wrong is corrected in one group. It
-  serves meanwhile, and `Cepheus.notes` and the server's log say what was corrected. `cepheus derive DIR [--check]` does
+  serves meanwhile, and `Cepheus.notes` and the server's log say what was corrected, once it is on the disk. On a disk
+  without the room for it nothing is written, the database serves and takes writes as before, `cepheus status` says how
+  many bytes are needed, and it is corrected once they are there. `cepheus derive DIR [--check]` does
   it by hand, `cepheus verify` says which engine's facts a database holds. An older engine opens such a database as
   before.
 - A rule that names a thing the same as another, as a class of several, is refused where it is defined: it was taken,

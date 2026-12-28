@@ -32,6 +32,9 @@ type t = {
           or this process under any path that names the same file (on the real disk: the same device and inode) *)
   unlock : string -> unit;  (** releases the lock taken under this path *)
   now : unit -> int;  (** the time in milliseconds since 1970; simulated on {!Sim_disk} *)
+  free : string -> int;
+      (** the bytes the file system of a folder can still take, for this program's user; [max_int] when it does not say:
+          [if disk.free dir < size then Error "no room" else write ()] *)
   parallel : bool;
       (** calls may come from several domains at once, each on its own files (the real disk); [false]: one call at a
           time, in an order a seed replays ({!Sim_disk}), so the engine makes them one after the other *)
@@ -60,3 +63,7 @@ val put_in_place : t -> string -> unit
 
 val write_file : t -> string -> Bytes.t -> unit
 (** Writes a whole file durably and atomically: beside it, fsync, rename over, fsync of the directory. *)
+
+(** The free bytes, for this program's user, and the size of the file system that holds a path: [let free, size = statvfs
+    "/var/lib/cepheus"]. Raises [Unix.Unix_error]. *)
+val statvfs : string -> int * int

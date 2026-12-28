@@ -95,6 +95,8 @@ let database_keys =
     "merges", ("merges_total", Counter, "Merges installed since the start", 0);
     "merge_us_sum", ("merge_seconds_total", Counter, "Time of the merges installed", 6);
     "merge_bytes", ("merge_bytes_total", Counter, "Bytes of the runs the merges wrote", 0);
+    "derived_since", ("derived_since", Gauge, "The group from which the derived facts are this engine's, 0 when they may be another's", 0);
+    "derived_room_bytes", ("derived_room_bytes", Gauge, "Free bytes that correcting another engine's derived facts waits for, 0 when nothing waits", 0);
     "questions_slow", ("questions_slow_total", Counter, "Questions that took the slow time or more", 0);
     "question_samples", ("question_window_samples", Gauge, "Questions in the window of the quantiles", 0);
     "writes_slow", ("writes_slow_total", Counter, "Writes that took the slow time or more", 0);

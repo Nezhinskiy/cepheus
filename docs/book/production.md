@@ -408,6 +408,8 @@ database.shop.runs_bytes: 6735456
 database.shop.merges: 1
 database.shop.merge_us_sum: 207384
 database.shop.merge_bytes: 2678640
+database.shop.derived_since: 1
+database.shop.derived_room_bytes: 0
 database.shop.questions: 18004
 database.shop.questions_slow: 4
 database.shop.question_us_sum: 6640904
@@ -453,6 +455,7 @@ database.shop.write_samples: 571
 | `disk.free_bytes`, `.size_bytes` | the file system of the data folder: the bytes free for the server's user (statvfs's `f_bavail`), and its size | under the largest database's `runs_bytes` plus a day of journal: a full merge holds its runs twice while it runs ([disk space](operations.md#disk-space-and-merges)) |
 | `database.NAME.journal_bytes`, `.runs_bytes` | the bytes of its journal's segments and of its runs, read from the disk at each status (a stat a file) | the journal grows for ever; the runs about once the data |
 | `database.NAME.merges`, `.merge_us_sum`, `.merge_bytes` | since the start: merges installed, their time together in microseconds (a background merge's from its start to its catch-up), and the bytes of the runs they wrote | a mean time a merge that keeps growing at the same `merge_bytes` a merge: the disk |
+| `database.NAME.derived_since`, `.derived_room_bytes` | the group from which the facts its rules give are this engine's, 0 while they may be another version's (they are checked in the background; on a replica, its primary does it); and the free bytes that correcting them waits for, 0 when nothing waits ([an older engine's facts](operations.md#derived-facts-of-an-older-engine)) | `.derived_room_bytes` over 0: make that room on the disk |
 | `database.NAME.questions`, `.questions_slow`, `.question_us_sum` | since the start: questions answered at the server (a Find, a watch's first answer; a program's local reads are not), those that took `slow_ms` or more, and their time together, in microseconds | a rate of `questions_slow`: their lines in the log say which ([slow questions](#slow-questions-and-writes)) |
 | `database.NAME.question_us_p50`, `_p99`, `_max`, `.question_samples` | over the window: the time at the server in microseconds, from the request read to the reply coded, of the median question, the 99th percentile and the slowest, within 1/32 above (3.1 %); and how many questions the window holds (0: the times are 0) | a p99 that grows while `question_samples` stays the same: questions that read more, or a machine that has less |
 | `database.NAME.writes`, `.writes_slow`, `.write_us_sum`, `.write_us_p50`, `_p99`, `_max`, `.write_samples` | the same for the writes, from the request read to the reply coded once its group is durable: the wait for the writer, the fsync and the commit buffer are in it (a write answered again from its session's table, or refused before the writer, is not counted) | a p99 that grows: the disk's fsyncs (compare `commit_buffer.frames` / `.rounds`), a merge's switch, or large groups |

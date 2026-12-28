@@ -74,6 +74,7 @@ let files_disk name file : Disk.t * (unit -> unit) =
       lock = (fun _ -> false);
       unlock = ignore;
       now = (fun () -> int_of_float (Unix.gettimeofday () *. 1000.));
+      free = (fun _ -> 0);
       parallel = false },
     close_all )
 

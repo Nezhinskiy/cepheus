@@ -1,5 +1,6 @@
 /* The room of a file system (statvfs(3)): the bytes free for the server's user (f_bavail, not the blocks kept for
-   root) and the size, both in f_frsize units; for cepheus status (server/space.ml). */
+   root) and the size, both in f_frsize units; for the engine (Disk.free) and cepheus status
+   (server/space.ml). */
 
 #define CAML_NAME_SPACE
 #include <errno.h>

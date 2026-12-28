@@ -272,7 +272,7 @@ manque, la base est vérifiée d'elle-même : ses faits dérivés sont tous refa
 - **Rien à faire, et rien ne s'arrête** : la base sert pendant ce temps, avec les faits qu'elle avait, et un groupe
   installe la différence d'un coup ; un lecteur voit donc les anciens faits ou les bons, jamais la moitié. Un groupe
   sans différence n'est pas écrit.
-- **Ce qui était faux est dit** : `Cepheus.notes`, et une ligne du log du serveur, `4 derived facts another version of the
+- **Ce qui était faux est dit**, une fois sur le disque : `Cepheus.notes`, et une ligne du log du serveur, `4 derived facts another version of the
   engine had written wrongly were corrected at group 22`.
 - **Une seule fois** : les ouvertures suivantes trouvent le fichier. Cela coûte ce que coûte la définition de toutes les
   règles, et sa mémoire.
@@ -280,6 +280,13 @@ manque, la base est vérifiée d'elle-même : ses faits dérivés sont tous refa
   ou un follower qui devient le leader, vérifie une fois de plus.
 - **Un programme** qui ouvre une base et la ferme aussitôt l'attend dans son premier `Cepheus.close`. Un serveur qui
   s'arrête n'attend pas, et recommence à son démarrage suivant.
+- **Un disque presque plein** : le groupe n'est écrit que si le disque a la place de trois fois sa taille, et 1 MiB de
+  plus : le groupe, le run qu'un merge en fait, et autant de reste pour les écritures. Avec moins, rien n'est écrit, la
+  base sert et prend les écritures comme avant, avec les faits qu'elle avait, et une note et le log disent combien
+  d'octets il faut (`its derived facts, written by another version of the engine, stay as they are until the disk has
+  room: ...`). Un serveur les corrige de lui-même dès que la place est là, un programme à sa prochaine ouverture.
+  `cepheus status` le dit : `database.NAME.derived_room_bytes`, les octets libres attendus, et
+  `database.NAME.derived_since`, 0 jusque-là.
 - **Refusé** : quand les règles refusent ce qui est dit (une contrainte enfreinte, deux valeurs d'une propriété à une
   valeur, un plugin qui manque), les faits restent tels quels, et une note le dit à chaque ouverture.
 

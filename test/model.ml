@@ -512,6 +512,79 @@ let history what (steps : schema -> step list) =
     (steps s);
   s, db, !rules, !told
 
+(* ---- An old database corrected on a disk almost full ----
+   A database whose derived facts another engine wrote wrongly is opened with [room] bytes free. Whatever the room: a
+   small write that this disk holds is taken after the opening, as before the engine corrected anything; a correction is
+   said only once it is on the disk; one that has no room is told, by a note and by [short], and is made as soon as
+   there is room, without a new opening, or at the next one. *)
+let full_disk () =
+  let wrong = 4000 in
+  let made () =
+    let sim = Sim_disk.create (Rng.make 11) in
+    let disk = Sim_disk.disk sim in
+    let db = ok (open_on disk "/db") in
+    let s = setup db in
+    things db s;
+    ignore (ok (define db [ transitive "t" s.d.(4) ]));
+    ignore (ok (write db (adds [ link s.d.(4) 1 4; link s.d.(4) 4 2 ])));
+    close db;
+    (* what another engine might have left: links of the rule's property that nothing proves *)
+    let e = match Engine.open_ disk "/db" with Ok e -> e | Error e -> failwith (Engine.message e) in
+    let v = e.working in
+    let changes = Array.init wrong (fun i -> { Group.kind = Derived; e = base + 5; p = s.d.(4); v = Value.Link (1_000_000 + i) }) in
+    let b = Buffer.create 256 in
+    Group.encode b { Group.n = v.group + 1; time = 0; by = 0; why = ""; first_new = v.next_e; count_new = 0; changes };
+    let l = Engine.start ~replica:true e in
+    (match Engine.call l (fun q -> Apply (q, { first = v.group + 1; count = 1; body = Buffer.to_bytes b; len = Buffer.length b })) with
+     | Ok _ -> ()
+     | Error e -> failwith (Engine.message e));
+    Engine.stop l;
+    disk.remove (Derived.file "/db");
+    sim, disk, s
+  in
+  let has what (e : Engine.t) =
+    List.exists (fun n -> let k = String.length what in let rec at i = i + k <= String.length n && (String.sub n i k = what || at (i + 1)) in at 0) e.notes
+  in
+  let count (e : Engine.t) (s : _) = Store.count_prop (Atomic.get e.published) s.d.(4) in
+  let rec until i f = f () || (i > 0 && (Thread.delay 0.001; until (i - 1) f)) in
+  let opened disk = match Engine.open_ disk "/db" with Ok e -> e | Error e -> failwith (Engine.message e) in
+  let corrected = ref 0 and waited = ref 0 in
+  List.iter
+    (fun room ->
+      let sim, disk, s = made () in
+      Sim_disk.set_room sim room;
+      let e = opened disk in
+      let l = Engine.start e in
+      let ended () = has "were corrected at" e || has "until the disk has room" e || e.stopped <> None in
+      C.check (until 10_000 ended) "%d bytes free: the correction ends" room;
+      let write what =
+        match Engine.write l (adds [ link s.d.(0) 7 8 ]) 0 what with
+        | Ok _ -> C.check true "written"
+        | Error m -> C.fail "%d bytes free: a small write %s is refused: %s" room what (Engine.message m)
+      in
+      write "after the opening";
+      let said = has "were corrected at" e in
+      incr (if said then corrected else waited);
+      C.check (said = (count e s = 3) && said = (e.sound > 0) && said = (e.short = 0)) "%d bytes free: said %b, %d facts, sound from %d, short of %d" room said (count e s) e.sound e.short;
+      if (not said) && room mod 2 = 0 then begin
+        (* room made: the next tick corrects *)
+        Sim_disk.set_room sim (-1);
+        Engine.tidy l;
+        C.check (until 10_000 (fun () -> has "were corrected at" e)) "%d bytes free, then room: corrected at a tick" room;
+        C.check (count e s = 3 && e.short = 0 && e.sound > 0) "%d bytes free, then room: %d facts" room (count e s)
+      end;
+      Engine.stop l;
+      Sim_disk.set_room sim (-1);
+      let e = opened disk in
+      C.check (said || room mod 2 = 0 || e.sound = 0) "%d bytes free: a correction not made is not forgotten" room;
+      let l = Engine.start e in
+      Engine.settle l;
+      ignore (Engine.snapshot_live l);
+      C.check (count e s = 3) "%d bytes free, opened again: %d facts" room (count e s);
+      Engine.stop l)
+    [ 2_000; 2_001; 9_000; 9_001; 20_000; 40_001; 200_000; 1_048_577; 1_200_000; 4_000_000; -1 ];
+  C.check (!corrected > 1 && !waited > 5) "a disk almost full: %d corrected, %d told to wait" !corrected !waited
+
 (* What a merge looks at: a rule that joins [n / 2] pairs, defined over [n] things, then one class taken apart, look at
    facts in proportion to [n]. A merge that read the whole group's facts made it the square of it (10 s for a rule
    defined over 60,000 things, and as much for a view without one of them). *)
@@ -537,6 +610,7 @@ let merges_look () =
   C.check (w2 < 6 * max w1 1000) "a view without one of them: %d, then %d" w1 w2
 
 let by_name () =
+  full_disk ();
   merges_look ();
   (* a database without a stamp whose derived facts are right: nothing is written, the stamp is made *)
   let mem = Mem_disk.disk (Mem_disk.create ()) in

@@ -2,11 +2,9 @@
    database's journal and runs. Read when status asks, never kept: a readdir and a stat a file (a journal's segments
    are of 64 MiB, so 16 a GiB), no lock of the server held. *)
 
-external statvfs : string -> int * int = "cepheus_statvfs"
-
 (* the bytes free for the server's user, and the size, of the file system that holds [dir]; (0, 0) when it cannot be
    read *)
-let room dir = try statvfs dir with Unix.Unix_error _ -> 0, 0
+let room dir = try Cepheus.Disk.statvfs dir with Unix.Unix_error _ -> 0, 0
 
 (* the bytes of the files of [dir] whose names end with [suffix] (files that go meanwhile, a merge's, are left out) *)
 let bytes_of dir suffix =
@@ -26,4 +24,6 @@ let database_lines dir (e : Cepheus.Engine.t) =
   [ "journal_bytes", string_of_int (bytes_of (Filename.concat dir "journal") ".seg");
     "runs_bytes", string_of_int (bytes_of (Filename.concat dir "snapshots") ".run");
     "merges", string_of_int (Atomic.get e.merged_runs); "merge_us_sum", string_of_int (Atomic.get e.merged_us);
-    "merge_bytes", string_of_int (Atomic.get e.merged_bytes) ]
+    "merge_bytes", string_of_int (Atomic.get e.merged_bytes);
+    (* whose rules' derived facts it holds, and the free bytes that correcting them waits for *)
+    "derived_since", string_of_int e.sound; "derived_room_bytes", string_of_int e.short ]
