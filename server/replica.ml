@@ -201,8 +201,10 @@ let apply_promoted role ~dir_of =
    2^31 - 1, a wide database (Engine.meta_wide), whose frames go only to a peer of 6: an older one would wrap them; 7:
    the cluster's members changed while it runs (server/cluster.ml): the Hello's answer says where the server's
    programs reach it and whether it runs Raft, a Raft stream begins with its sender's members, a copy carries the
-   members at its index, and the reads by index (Read_index, Read_index_reply) *)
-let version = 7
+   members at its index, and the reads by index (Read_index, Read_index_reply); 8: no message of its own, it says
+   that the peer's engine derives facts as this one does (Derived.engine 1): what an older one derived is checked again
+   by a server that took its groups and writes in its turn (Engine.unsound) *)
+let version = 8
 
 (* a wide database's stream refused to a peer of an older protocol *)
 let too_old_for_wide name peer pv =
@@ -1107,6 +1109,7 @@ let receive t d l p =
           Mutex.protect fl.fm (fun () ->
               while fl.bytes > 0 && fl.bytes + len > !window && fl.failed = None do Condition.wait fl.fc fl.fm done);
           (match Mutex.protect fl.fm (fun () -> fl.failed) with Some m -> raise (Broken m) | None -> ());
+          if l.pv < 8 then Engine.unsound d.live;
           let req = Engine.request ~rm:fl.fm ~rc:fl.ac ([], 0, "") in
           Mutex.protect fl.fm (fun () -> Queue.push (req, len) fl.q; fl.bytes <- fl.bytes + len; Condition.signal fl.ac);
           if not (Engine.submit d.live (Engine.Apply (req, { first; count; body; len }))) then Engine.deliver req (Error Engine.Closed)

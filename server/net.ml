@@ -750,7 +750,9 @@ let open_one ?(replica = None) ?raft ?(fresh = false) ?id (cfg : Config.t) wal ~
               { Engine.before = (fun b -> Follow.before follow b; Watch.before watch b; if !is_replica then s_before b);
                 after = (fun () -> Follow.after follow; Watch.after watch; if !is_replica then s_after ()) }
             in
+            let told = List.length e.notes in
             let live = Engine.start ~follow:hooks ~replica:(replica <> None) ~raft:(raft <> None) e in
+            List.iteri (fun i m -> if i = told then log "database %s: %s" name m) e.notes;
             let lines = ref (fun () -> []) in
             let core =
               { Core.name; index = i; dir; view = (fun () -> Follow.view follow); sessions;

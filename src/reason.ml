@@ -41,6 +41,7 @@ module S = struct
   let[@inline never] iter_values_st v e p f = Store.iter_values_st v e p f
   let[@inline never] iter_prop v p f = Store.iter_prop v p f
   let[@inline never] iter_derived v p f = Store.iter_derived v p f
+  let[@inline never] has_value v e p = Store.has_value v e p
   let[@inline never] count_values v e p = Store.count_values v e p
   let[@inline never] iter_facts v e f = Store.iter_facts v e f
 end
@@ -65,6 +66,11 @@ let budget_per = ref 100
    change on the background path ([Background]); a fork and the deterministic core run it in the group, with the
    same budget, so they accept and refuse exactly what the database does (G8). *)
 let change_per = ref 4
+
+(* a group whose facts are derived again ([again]) on a database of at least this many facts takes the background path of
+   a change, in the threaded writer: the other writes do not wait for it *)
+let again_inline = ref 20_000
+let agains = ref 0  (* the groups derived again, for the tests *)
 
 (* The work of a group's rules: the candidates their plans read (each fact a pattern of a body, of a Not or of a
    constraint enumerates), at most [work_per] x its budget of derived facts. The derived facts alone do not bound it: a
@@ -566,8 +572,11 @@ type spec = {
   frozen_ws : int array array;  (* by property: the frozen values, sorted, when frozen.(p) = 2 *)
   rfacts : int array array;  (* each relation's facts at the build: (thing, value) words, sorted *)
   mutable sruns : Store.run array;  (* the runs and stamps they were last seen with (Store.stamp) *)
-  mutable stamps : Store.stamp array;
+  mutable stamps : Store.stamp array;  (* the last one is the classes' (cepheus/same) *)
 }
+
+let spec_stamps (v : Store.view) rels =
+  Array.append (Array.map (fun (p, w) -> Store.stamp v p w) rels) [| Store.stamp v Schema.p_same (-1) |]
 
 (* A change's heads of sinks (the program's [sink]), as its instances find them: (thing lsl 16 + property, value word,
    rule), in Bigarrays out of the collector's sight; made facts by sink_heads. [lim]: the count at which they are
@@ -575,6 +584,13 @@ type spec = {
 type heads = { mutable hk : ints; mutable hv : ints; mutable hr : ints; mutable nh : int; mutable lim : int }
 
 let heads_create () = { hk = ints_raw 0; hv = ints_raw 0; hr = ints_raw 0; nh = 0; lim = 0 }
+
+(* Values the rules may not give, in a view without some things ([second]): classes of things, each a set that never
+   changes while the facts are derived, and for each a property the rules give nothing of. *)
+type unsaid = { cls : (int, int) Hashtbl.t;  (* thing -> another of its class, up to its root (itself: none) *) props : (int * int, unit) Hashtbl.t  (* (root, property) *) }
+
+let rec root u x = match Hashtbl.find_opt u.cls x with Some y -> root u y | None -> x
+let unsaid () = { cls = Hashtbl.create 8; props = Hashtbl.create 8 }
 
 type program = {
   key : int;
@@ -624,6 +640,7 @@ type program = {
   islist : Bytes.t;  (* by property: 1 a template's list *)
   computes : bool;  (* some rule computes: the clock's properties, once declared, are among the lists (list_facts) *)
   eq : bool;  (* a rule makes things the same (its head gives cepheus/same): the classes of equal things are kept *)
+  eqdep : Bytes.t;  (* by property: 1 when an equality may rest on its facts (rests_on) *)
   cthings : (int, unit) Hashtbl.t;  (* the things the rules name: they never become the same as another *)
   mutable lruns : Store.run array;  (* the runs and stamps the lists were last seen with (Store.stamp) *)
   mutable lstamps : Store.stamp array;
@@ -687,9 +704,10 @@ and ctx = {
   mutable eqbits : Bytes.t;  (* a bit a thing: in [eqt] *)
   mutable eqset : int list;  (* the things in [eqt], their bits cleared at the next group *)
   mutable pend : (int * int * int) list;  (* the equalities found in the round: (a, b, rule) *)
-  mutable boom : int list;  (* classes to take apart and derive again (B/F): their representatives *)
-  exploded : (int, unit) Hashtbl.t;
-  mutable refill : int list;  (* the asserted facts of a class taken apart: round 0 of the insertion *)
+  mutable before : Store.view;  (* the view before the group: what was the same there *)
+  mutable viewed : bool;  (* a view without some things: a value too many is left out, not refused ([second]) *)
+  mutable left : unsaid;  (* there, what the rules may not give *)
+  mutable enforce : bool;  (* false: a view (Suppose), which refuses nothing *)
   mutable why_mode : bool;  (* Why: a fact of a class is proved by the asserted fact of a member it rewrites *)
   mutable parts : int;  (* a rule's instances cut into [parts] morsels: this context runs the one numbered [part] (the *)
   mutable part : int;   (* items of its plan's first step, by blocks of 64, one block in [parts]) *)
@@ -745,6 +763,13 @@ let[@inline never] set_rep c x r =
   Hashtbl.replace c.eqt x r
 
 let[@inline] is_rep c x = rep_of c x = x
+
+(* a retraction touches a class of several equal things: the group's facts are derived again ([again]) *)
+exception Apart
+
+(* in a view without some things, a property that takes one value has a second one, from a rule: the view, and the
+   (thing, property) where; the facts are derived again without them ([again]) *)
+exception Second of Store.view * (int * int) list
 
 exception Respec of int * int
 (* a frozen relation's fact (property, value) changes: the group is reasoned again with the generic rules *)
@@ -970,15 +995,11 @@ let [@inline never] order_of ctx ri pos =
 
 (* [pos]: the matched atom (a positive pattern, or a Not's pattern at [nb] and after: a flip's plan), -1 the head, -3
    the head's thing only, -2 none. [nmode]: how the Nots are checked; [nsrc]: what a flip's other patterns of its
-   Not read. A removed rule ([extra]) runs without its Nots: its instances are a superset of those it had. *)
-let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc = State) ri pos source (k : plan -> unit) =
+   Not read. *)
+let [@inline never] compile ctx ?(nmode = Now) ?(nsrc = State) ri pos source (k : plan -> unit) =
   let prog = ctx.prog in
   let r, sty, bad, atoms, nots, owns =
-    match extra with
-    | Some r ->
-      let p = (Rules.split r).pos in
-      p, (try Rules.static_types ctx.v r with Rules.Bad _ -> Array.make (max 1 r.vars) None), "", atoms_of p, [||], [||]
-    | None -> prog.rules.(ri), prog.sty.(ri), prog.bad_head.(ri), prog.natoms.(ri), prog.nots.(ri), prog.own.(ri)
+    prog.rules.(ri), prog.sty.(ri), prog.bad_head.(ri), prog.natoms.(ri), prog.nots.(ri), prog.own.(ri)
   in
   let nb = List.length r.where in
   let na = Array.length atoms in
@@ -992,7 +1013,7 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
   let rng = Array.make nv [] in
   List.iter (fun (x, lo, hi) -> rng.(x) <- (inline_word lo, inline_word hi) :: rng.(x)) r.ranges;
   let in_range x w = match rng.(x) with [] -> true | l -> List.for_all (fun (lo, hi) -> w >= lo && w <= hi) l in
-  (* a constant's word: inline, or through the context's table (texts, floats); an extra rule's looked up now *)
+  (* a constant's word: inline, or through the context's table (texts, floats) *)
   let const_word ~head (x : Value.t) : unit -> int =
     if not (is_text_const x) then (let c = inline_word x in fun () -> c)
     else
@@ -1039,18 +1060,15 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
   (* does the view hold facts of p at all (a load's reasoning reads the working set alone for most properties) *)
   let[@inline] in_view p = Bytes.length ctx.vp = 0 || (p < Bytes.length ctx.vp && Bytes.unsafe_get ctx.vp p <> '\000') in
   let order =
-    match extra with
-    | Some _ -> choose_order ctx.v r pos
-    | None ->
-      if pos >= nb then begin
-        (* a flip: the other patterns of its Not, then the positive ones *)
-        let k = let rec f g o = if pos < o + Array.length nots.(g) then g else f (g + 1) (o + Array.length nots.(g)) in f 0 nb in
-        let first = nb + Array.fold_left ( + ) 0 (Array.map Array.length (Array.sub nots 0 k)) in
-        let among = List.init nb Fun.id @ List.filter (fun j -> j <> pos) (List.init (Array.length nots.(k)) (fun i -> first + i)) in
-        choose_order ~atoms ~among ctx.v r pos
-      end
-      else if pos = -2 then choose_order ctx.v r pos
-      else order_of ctx ri pos
+    if pos >= nb then begin
+      (* a flip: the other patterns of its Not, then the positive ones *)
+      let k = let rec f g o = if pos < o + Array.length nots.(g) then g else f (g + 1) (o + Array.length nots.(g)) in f 0 nb in
+      let first = nb + Array.fold_left ( + ) 0 (Array.map Array.length (Array.sub nots 0 k)) in
+      let among = List.init nb Fun.id @ List.filter (fun j -> j <> pos) (List.init (Array.length nots.(k)) (fun i -> first + i)) in
+      choose_order ~atoms ~among ctx.v r pos
+    end
+    else if pos = -2 then choose_order ctx.v r pos
+    else order_of ctx ri pos
   in
   (* the matched atom binds first *)
   let matched : Query.pattern option =
@@ -1150,7 +1168,7 @@ let [@inline never] compile ctx ?(extra : Rules.t option) ?(nmode = Now) ?(nsrc 
      one-valued head or a value that does not convert being #VALUE!. The head matched (backward: B/F, Why), the
      computed value is looked up, never interned, and compared with the head's. *)
   let final =
-    let src = match extra with Some r -> r | None -> prog.src.(ri) in
+    let src = prog.src.(ri) in
     let xsteps = Rules.steps src and twin = Rules.twin_head src in
     (* an Over's parts: their rows are its group's, computed whole (over_eval) *)
     if (xsteps = [] && twin = None) || Rules.is_over_rule src then final
@@ -1608,7 +1626,22 @@ let [@inline never] find_modules ?(plain = fun _ -> true) ?dep (v : Store.view) 
   in
   Array.of_list modules, in_module
 
-let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) ?(eq = false) (v : Store.view) ~key ~(src : Rules.t array) ~(ids : int array) ~(bad_head : string array) ~spec =
+(* the properties an equality may rest on, of [np], under the rules as written: what the rules that give cepheus/same
+   read, and what those that give one of these read *)
+let [@inline never] rests np (src : Rules.t array) =
+  let on = Bytes.make np '\000' and more = ref true in
+  let get p = p < 0 || p >= np || Bytes.get on p <> '\000' in
+  let read (a : Query.pattern) =
+    if a.p < 0 then (if Bytes.contains on '\000' then (Bytes.fill on 0 np '\001'; more := true))
+    else if a.p < np && Bytes.get on a.p = '\000' then (Bytes.set on a.p '\001'; more := true)
+  in
+  while !more do
+    more := false;
+    Array.iter (fun (r : Rules.t) -> match r.head with Give h when h.p = Schema.p_same || get h.p -> List.iter read r.where | _ -> ()) src
+  done;
+  on
+
+let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) ?written (v : Store.view) ~key ~(src : Rules.t array) ~(ids : int array) ~(bad_head : string array) ~spec =
   let np = Schema.count v.schema in
   let shapes = Array.map Rules.split src in
   let rules = Array.map (fun (sh : Rules.shape) -> sh.pos) shapes in
@@ -1672,7 +1705,7 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) ?(eq = false) (v 
   (* a variable property reads or gives every property; the relations a program is unfolded on are read by its
      generic rules; with equality, every fact may be rewritten (a fact of any property that names a member of a class
      is read by the rewriting): every property is read *)
-  let eq = eq || Array.exists (fun (r : Rules.t) -> match r.head with Give h -> h.p = Schema.p_same | Never -> false) rules in
+  let eq = Array.exists (fun (r : Rules.t) -> match r.head with Give h -> h.p = Schema.p_same | Never -> false) rules in
   if eq then all := !all lor 1;
   if !all <> 0 then Bytes.iteri (fun p c -> Bytes.set reads p (Char.chr (Char.code c lor !all))) reads;
   Array.iter (fun p -> mark p 1) also_reads;
@@ -1682,12 +1715,14 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) ?(eq = false) (v 
   let plain ri = nots.(ri) = [||] && aggs.(ri) = None && not (Rules.has_exprs src.(ri)) in
   let dep = Array.mapi (fun i (r : Rules.t) -> { r with where = Array.to_list natoms.(i) }) rules in
   let same_head ri = match rules.(ri).head with Give h -> h.p = Schema.p_same | Never -> false in
+  let eqdep = if eq then rests np (Option.value written ~default:src) else Bytes.empty in
   let cthings = Hashtbl.create 8 in
   Array.iter
     (fun (r : Rules.t) ->
-      List.iter (fun (a : Query.pattern) -> List.iter (function Query.Thing t -> Hashtbl.replace cthings t () | _ -> ()) [ a.e; a.v ])
+      List.iter (fun (a : Query.pattern) -> List.iter (function Query.Thing t | Val (Link t) -> Hashtbl.replace cthings t () | _ -> ()) [ a.e; a.v ])
         (r.where @ match r.head with Give h -> [ h ] | Never -> []))
-    rules;
+    (* as written too: a rule unfolded over a relation with no fact is not in [rules] *)
+    (Array.append (Option.value written ~default:src) rules);
   (* with equality, closures run as rules: the modules' walks read every fact, the rules only the representatives' *)
   let modules, in_module = if eq then [||], Array.make nr false else find_modules ~plain ~dep v rules in
   let free_free = ref false in
@@ -1750,7 +1785,7 @@ let [@inline never] build ?(also_reads = [||]) ?(lists = [||]) ?(eq = false) (v 
     consts = Array.of_list (List.rev !consts); orders = Hashtbl.create 64; size = S.facts v; modules; in_module;
     ix_ins; ix_lost; ix_lost_walk; ix_pf = ix_lost;
     ix_bw = build_index np rules ~backward:true (fun ri -> give ri && not (same_head ri)); ix_cons = build_index np rules ~backward:false (fun ri -> never.(ri));
-    spec; lists; islist; computes = Array.exists Rules.has_exprs src; eq; cthings; lruns = v.runs; lstamps = Array.map (fun (p, _) -> Store.stamp v p (-1)) lists; pool = ref [];
+    spec; lists; islist; computes = Array.exists Rules.has_exprs src; eq; eqdep; cthings; lruns = v.runs; lstamps = Array.map (fun (p, _) -> Store.stamp v p (-1)) lists; pool = ref [];
     pm = Mutex.create () }
 
 (* the stratum of a fact: the stratum of the rules whose heads give it, -1 when none does *)
@@ -1904,12 +1939,11 @@ let [@inline never] list_facts (v : Store.view) =
   in
   Array.of_list (List.map (fun p -> p, list_of v p) ps)
 
-(* the generic program: the rules as written, their templates unfolded; [eq]: with the machinery of equality though no
-   rule makes things the same (any more: [run_]) *)
-let [@inline never] make_gen ?eq (v : Store.view) =
+(* the generic program: the rules as written, their templates unfolded *)
+let [@inline never] make_gen (v : Store.view) =
   let parsed = written v in
   let rules = Array.of_list (List.map snd parsed) and ids = Array.of_list (List.map fst parsed) in
-  build ~lists:(list_facts v) ?eq v ~key:(Schema.rules_key v.schema) ~src:rules ~ids ~bad_head:(Array.make (Array.length rules) "") ~spec:None
+  build ~lists:(list_facts v) v ~key:(Schema.rules_key v.schema) ~src:rules ~ids ~bad_head:(Array.make (Array.length rules) "") ~spec:None
 
 (* do a view's lists hold the facts the program's templates were unfolded on: by identity first, else by the facts *)
 let [@inline never] lists_hold (prog : program) (v : Store.view) =
@@ -1950,9 +1984,18 @@ let [@inline never] head_message (v : Store.view) name ~thing hp =
 let rel_of (a : Query.pattern) = a.p, (match a.v with Val x when not (is_text_const x) -> inline_word x | Thing c -> c | _ -> -1)
 
 (* a relation's facts in a view: (thing, value) words, or things for a relation with a value, sorted *)
+(* a fact that names a thing which is another's now says nothing: its rewriting, the representative's, does *)
+let stale (v : Store.view) p =
+  if S.count_prop v Schema.p_same = 0 then fun _ _ -> false
+  else
+    let link = p >= 0 && match Schema.find v.schema p with Some d -> d.typ = Value.Tlink | None -> false in
+    fun e w -> S.has_value v e Schema.p_same || (link && S.has_value v w Schema.p_same)
+
+(* a relation's facts as the rules read them (none stale): two views where they are the same give the same unfolding,
+   though the classes of equal things differ *)
 let [@inline never] rel_facts (v : Store.view) (p, w) =
-  let l = ref [] in
-  if w < 0 then S.iter_prop v p (fun e x -> l := x :: e :: !l) else S.iter_things v p w (fun e -> l := e :: !l);
+  let l = ref [] and stale = stale v p in
+  if w < 0 then S.iter_prop v p (fun e x -> if not (stale e x) then l := x :: e :: !l) else S.iter_things v p w (fun e -> if not (stale e w) then l := e :: !l);
   if w < 0 then begin
     let a = Array.of_list (List.rev !l) in
     let k = Array.length a / 2 in
@@ -2071,6 +2114,7 @@ let [@inline never] small_bindings (v : Store.view) (r : Rules.t) (atoms : Query
   done;
   Array.fill bnd 0 nv false;
   let out = ref [] and count = ref 0 in
+  let stale = Array.map (fun (a : Query.pattern) -> stale v a.p) atoms in
   let word = function
     | Query.Var x -> if bnd.(x) then Some env.(x) else None
     | Thing c -> Some c
@@ -2085,11 +2129,12 @@ let [@inline never] small_bindings (v : Store.view) (r : Rules.t) (atoms : Query
       let a = atoms.(i) in
       let bind t x k = match t with Query.Var y when not bnd.(y) -> env.(y) <- x; bnd.(y) <- true; k (); bnd.(y) <- false | _ -> k () in
       (match word a.e, word a.v with
-       | Some e, Some w -> if S.mem v e a.p w then go rest
-       | Some e, None -> S.iter_values v e a.p (fun w -> bind a.v w (fun () -> go rest))
-       | None, Some w -> S.iter_things v a.p w (fun e -> bind a.e e (fun () -> go rest))
+       | Some e, Some w -> if S.mem v e a.p w && not (stale.(i) e w) then go rest
+       | Some e, None -> S.iter_values v e a.p (fun w -> if not (stale.(i) e w) then bind a.v w (fun () -> go rest))
+       | None, Some w -> S.iter_things v a.p w (fun e -> if not (stale.(i) e w) then bind a.e e (fun () -> go rest))
        | None, None ->
          S.iter_prop v a.p (fun e w ->
+             if not (stale.(i) e w) then
              match a.e, a.v with
              | Query.Var x, Query.Var y when x = y -> if e = w then bind a.e e (fun () -> go rest)
              | _ -> bind a.e e (fun () -> bind a.v w (fun () -> go rest))))
@@ -2325,11 +2370,11 @@ let [@inline never] make_spec ?unstable (v : Store.view) (gen : program) =
       rels;
     let spec =
       { rels; frozen; frozen_ws = Array.map (fun l -> let a = Array.of_list l in Array.sort compare a; a) fws;
-        rfacts = Array.map (rel_facts v) rels; sruns = v.runs; stamps = Array.map (fun (p, w) -> Store.stamp v p w) rels }
+        rfacts = Array.map (rel_facts v) rels; sruns = v.runs; stamps = spec_stamps v rels }
     in
     let parts = Array.of_list (reduce parts) in
     Some
-      (build ~also_reads:(Array.map fst rels) ~lists:gen.lists v ~key:gen.key ~src:(Array.map (fun (_, r, _) -> r) parts) ~ids:(Array.map (fun (g, _, _) -> gen.ids.(g)) parts)
+      (build ~also_reads:(Array.map fst rels) ~lists:gen.lists ~written:gen.src v ~key:gen.key ~src:(Array.map (fun (_, r, _) -> r) parts) ~ids:(Array.map (fun (g, _, _) -> gen.ids.(g)) parts)
          ~bad_head:(Array.map (fun (_, _, b) -> b) parts) ~spec:(Some spec))
 
 (* does the view hold the facts the program was unfolded on: by identity first (Store.stamp), else by its facts *)
@@ -2338,11 +2383,11 @@ let [@inline never] spec_holds (s : spec) (v : Store.view) =
    &&
    let ok = ref true in
    Array.iteri (fun i (p, w) -> if !ok && not (Store.same_stamp (Store.stamp v p w) s.stamps.(i)) then ok := false) s.rels;
-   !ok)
+   !ok && Store.same_stamp (Store.stamp v Schema.p_same (-1)) s.stamps.(Array.length s.rels))
   ||
   if Array.map (rel_facts v) s.rels = s.rfacts then begin
     s.sruns <- v.runs;
-    s.stamps <- Array.map (fun (p, w) -> Store.stamp v p w) s.rels;
+    s.stamps <- spec_stamps v s.rels;
     true
   end
   else false
@@ -2473,7 +2518,7 @@ let [@inline never] new_ctx ?facts ?keys prog v =
     mfresh = Array.make nm false; buf_a = buf_create 64; buf_b = buf_create 64; seen = iset_create ();
     seen2 = iset_create (); walked = Bytes.empty; xk = ignore; plain_derive = false; heads_none = Hashtbl.create 8;
     eqon = false; nr = Hashtbl.create 1; nrbits = Bytes.empty; eqt = Hashtbl.create 8; eqbits = Bytes.empty; eqset = [];
-    pend = []; boom = []; exploded = Hashtbl.create 8; refill = [];
+    pend = []; before = v; enforce = true; viewed = false; left = unsaid ();
     why_mode = false; parts = 1; part = 0; sinks = [||]; hd = heads_create () }
 
 let [@inline never] take ?facts ?keys prog v =
@@ -2508,10 +2553,10 @@ let [@inline never] take ?facts ?keys prog v =
   Hashtbl.reset c.eqt;
   List.iter (fun x -> c.eqbits <- set_bit c.eqbits x false) c.eqset;
   c.eqset <- [];
-  Hashtbl.reset c.exploded;
   c.pend <- [];
-  c.boom <- [];
-  c.refill <- [];
+  c.before <- v;
+  c.enforce <- true;
+  c.viewed <- false;
   c.why_mode <- false;
   c.sinks <- [||];
   c.hd.nh <- 0;
@@ -2575,6 +2620,13 @@ let[@inline never] none_of c p w =
   match Hashtbl.find_opt c.heads_none (p, w) with
   | Some b -> b
   | None -> let b = S.count_things c.v p w = 0 in Hashtbl.replace c.heads_none (p, w) b; b
+
+(* A view without some things: does it leave out what the rules give of p for e. A refusal would tell that the database
+   holds something more, and the view would be of no use: where a rule gives a value beside another of a property that
+   takes one, what is told stays and the rules say nothing (a unique value: nothing for the things that share it). For the whole class, as the derivation
+   without that limit made it (or a larger one): so the facts are the least model of rules that do not change
+   meanwhile, whatever the order. Read of what the view holds alone. *)
+let[@inline never] second c e p = Hashtbl.length c.left.props > 0 && Hashtbl.mem c.left.props (root c.left e, p)
 
 (* the head (e p w) of an instance of rule ri: a fact at round r, unless it is one already *)
 let[@inline never] emit_fact c ri e p w r =
@@ -2829,7 +2881,8 @@ let emit_at c pl r =
   if pl.hp = Schema.p_same then same_head c pl
   else begin
     if not pl.hok then refuse "%s" (head_refusal c pl);
-    if pl.ri < Array.length c.sinks && Array.unsafe_get c.sinks pl.ri && pl.he >= 0 then sink c pl.ri pl.he pl.hp pl.hw
+    if c.viewed && second c pl.he pl.hp then ()
+    else if pl.ri < Array.length c.sinks && Array.unsafe_get c.sinks pl.ri && pl.he >= 0 then sink c pl.ri pl.he pl.hp pl.hw
     else emit_fact c pl.ri pl.he pl.hp pl.hw r
   end
 
@@ -2856,7 +2909,9 @@ let [@inline never] worker_ctx c =
 let par_ok c =
   !Bulk.threads > 1 && c.stop == never && (not c.prog.eq) && ((not c.prog.stratified) || c.plain_derive) && Array.for_all (fun w -> w >= 0) c.cw
   (* a rule that computes interns the texts and floats it gives as it derives them: in one domain *)
-  && not (Array.exists Rules.has_exprs c.prog.src)
+  && (not (Array.exists Rules.has_exprs c.prog.src))
+  (* what a view's rules may not give is seen as each instance is found *)
+  && Hashtbl.length c.left.props = 0
 
 exception Too_many
 
@@ -3147,6 +3202,10 @@ let[@inline] queue_of c ri = if c.prog.nstrata = 1 then c.bfq else Array.unsafe_
 let [@inline never] in_class c t =
   rep_of c t <> t || (let n = ref false in iter_in c Schema.p_same t (fun y -> if rep_of c y = t then n := true); !n)
 
+(* may an equality rest on the facts of p: a rule that makes things the same reads it, or a rule that gives what one
+   reads *)
+let rests_on (prog : program) p = p >= Bytes.length prog.eqdep || Bytes.unsafe_get prog.eqdep p <> '\000'
+
 (* the class a fact names (as its thing, or its value under a link property), if one has more than one thing: its
    representative, or -1 *)
 let [@inline never] class_named c x =
@@ -3156,6 +3215,24 @@ let [@inline never] class_named c x =
   else if in_class c e then rep_of c e
   else if ptype c.v p = link_code && in_class c w then rep_of c w
   else -1
+
+(* the asserted fact of a member of x's class (or of its value's) that x, a representative's fact, rewrites *)
+let [@inline never] told_by_member c x =
+  let ws = c.ws in
+  let e = fe ws x and p = fp ws x and w = fw ws x in
+  let link = ptype c.v p = link_code in
+  if rep_of c e <> e || (link && rep_of c w <> w) then None
+  else begin
+    let found = ref None in
+    let asserted y w' = let id = find ws y p w' in if id >= 0 then base ws id = 1 else S.state c.v y p w' = 1 in
+    let look y =
+      if link then iter_out c y p (fun w' -> if !found = None && (y <> e || w' <> w) && rep_of c w' = w && asserted y w' then found := Some (y, w'))
+      else if !found = None && y <> e && asserted y w then found := Some (y, w)
+    in
+    look e;
+    iter_in c Schema.p_same e (fun y -> if !found = None && rep_of c y = e then look y);
+    !found
+  end
 
 let rec plans c d =
   if d >= Array.length c.bwd then begin
@@ -3231,10 +3308,9 @@ and check c d x =
     else if c.eqon && fp ws x = Schema.p_same then
       (* a class's own fact: Why names the class (the equality's own proof is not given yet); B/F never checks it *)
       (if c.why_mode && now ws x > 0 then (set_rule ws x (-3); set_by ws x [||]; prove c d x))
-    else if c.eqon && (not c.why_mode) && class_named c x >= 0 then
-      (* a fact only derived of a class of several things: unknown until its class is derived again (B/F takes the
-         class apart) *)
-      c.boom <- class_named c x :: c.boom
+    else if c.eqon && (not c.why_mode) && class_named c x >= 0 && told_by_member c x <> None then
+      (* a fact of a class: it stands for what is told of any member *)
+      prove c d x
     else begin
       let p = fp ws x in
       if p < c.prog.np && Char.code (Bytes.unsafe_get c.prog.reads p) land 2 <> 0 then begin
@@ -3244,12 +3320,7 @@ and check c d x =
       (* Why: a fact of a representative that rewrites an asserted fact of a member of its class (or of its value's) *)
       if c.eqon && c.why_mode && (not (has ws x 2)) && now ws x > 0 then begin
         let e = fe ws x and w = fw ws x in
-        let lk = ptype c.v p = link_code in
-        let members t = let l = ref [ t ] in iter_in c Schema.p_same t (fun y -> l := y :: !l); !l in
-        let asserted y w' = let id = find ws y p w' in if id >= 0 then now ws id = 1 else S.state c.v y p w' = 1 in
-        match
-          List.find_map (fun y -> List.find_map (fun w' -> if (y <> e || w' <> w) && asserted y w' then Some (y, w') else None) (if lk then members w else [ w ])) (members e)
-        with
+        match told_by_member c x with
         | Some (y, w') ->
           let g = intern c y p w' in
           check c (d + 1) g;
@@ -3751,10 +3822,14 @@ let [@inline never] apply_merges c round =
             if t < Schema.first_thing then refuse "rule %s would make the property #%d the same as another thing: a property is the same as no other" (rule_name c ri) t;
             if Hashtbl.mem c.prog.cthings t then
               if c.prog.spec <> None then raise_notrace (Respec (-1, -1))
-              else refuse "rule %s would make #%d the same as #%d, which a rule names: a thing the rules name keeps its own identity" (rule_name c ri) ra rb)
+              else if c.enforce && not (S.has_value c.before t Schema.p_same || S.count_things c.before Schema.p_same t > 0) then
+                (* one of a class already (Define took such a rule before 0.2.0) stays one, and a view refuses nothing:
+                   the thing named is then the class's representative, whose facts the rules read *)
+                refuse "rule %s would make #%d the same as #%d, which a rule names: a thing the rules name keeps its own identity" (rule_name c ri) ra rb)
           [ ra; rb ];
         let ma, la = members ra and mb, lb = members rb in
-        let r, x, mx, mr = if la > lb || (la = lb && ra < rb) then ra, rb, mb, ma else rb, ra, ma, mb in
+        let na = Hashtbl.mem c.prog.cthings ra and nb = Hashtbl.mem c.prog.cthings rb in
+        let r, x, mx, mr = if (na && not nb) || (na = nb && (la > lb || (la = lb && ra < rb))) then ra, rb, mb, ma else rb, ra, ma, mb in
         List.iter (fun y -> set_rep c y r; moved := (y, ri) :: !moved) mx;
         (* the smaller list copied: O(its size) a merge, O(n log n) in all (union by size) *)
         Hashtbl.replace mem r (List.rev_append mx mr, la + lb);
@@ -3844,8 +3919,8 @@ let saturate ?(s = 0) c (first : ints) nf =
 (* B/F over the candidates (ids in the working set): each one checked; one without a proof deleted, and the facts its
    instances give, still there, checked in turn *)
 let [@inline never] on_lost c pl =
-  (* an equality that lost an instance: its class is taken apart and derived again *)
-  if pl.hp = Schema.p_same then c.boom <- rep_of c pl.he :: c.boom
+  (* an equality that lost an instance; [x same x], of a thing alone in its class, joins nothing *)
+  if pl.hp = Schema.p_same then (if c.eqon && (pl.he <> pl.hw || in_class c pl.he) then raise_notrace Apart)
   else
   (* a closure its module decides gives no candidate through its own rules *)
   if pl.hok && not (Bytes.length c.walked > 0 && pl.hp >= 0 && pl.hp < Bytes.length c.walked && Bytes.unsafe_get c.walked pl.hp <> '\000'
@@ -4021,49 +4096,12 @@ let module_retract c f0 (cands : int list) =
   end
 
 (* B/F for stratum [s] (Motik, Nenov, Piro, Horrocks 2019 for stratified rules: the strata in order, the lower ones
-   complete): its queue holds the candidates the lower strata's deletions and Nots gave it *)
-(* Retraction with equality, Delete-Rederive for a class (Gupta, Mumick, Subrahmanian 1993, applied to the classes;
-   the reasoner design, section 5.10): a class whose facts may have lost a proof (an equality lost an instance, a fact
-   naming it lost a derivation or was retracted) is taken apart: each member its own representative again, every fact
-   only derived that names the representative deleted (the instances it gave lose it, B/F's way), and the asserted
-   facts of every member are round 0 of the insertion that follows, which derives again the equalities that still
-   hold and rewrites their facts. Rewriting keeps one fact for the derivations of every member, so a finer test (B/F
-   on equalities, Motik et al., IJCAI 2015) is left for later; this one is exact. *)
-let [@inline never] explode c f0 r =
-  if (not (Hashtbl.mem c.exploded r)) && rep_of c r = r then begin
-    Hashtbl.replace c.exploded r ();
-    let ws = c.ws in
-    let ms = ref [] in
-    iter_in c Schema.p_same r (fun y -> if rep_of c y = r then ms := y :: !ms);
-    (* a thing alone in its class (a key or a functional property gives [x same x] too) has nothing to take apart: its
-       facts go or stay by their own proofs, some of them found already *)
-    if !ms <> [] then begin
-      List.iter
-        (fun y ->
-          let id = intern c y Schema.p_same r in
-          if now ws id > 0 then (set_now ws id 0; set_mark ws id 4; count_derived c (-1));
-          set_rep c y y)
-        !ms;
-      let ts = Hashtbl.create 8 in
-      Hashtbl.replace ts r ();
-      let gone = ref [] in
-      facts_naming c ts (fun e p w st -> if st = 2 then gone := intern c e p w :: !gone);
-      List.iter
-        (fun x ->
-          if not (has ws x 4) then begin
-            check_frozen c (fp ws x) (fw ws x);
-            set_mark ws x 4;
-            set_now ws x 2;
-            run_all f0 (fe ws x) (fp ws x) (fw ws x);
-            set_now ws x 0;
-            count_derived c (-1)
-          end)
-        !gone;
-      List.iter (fun y -> Hashtbl.replace ts y ()) !ms;
-      facts_naming c ts (fun e p w st -> if st = 1 then c.refill <- intern c e p w :: c.refill)
-    end
-  end
-
+   complete): its queue holds the candidates the lower strata's deletions and Nots gave it. With
+   equality the classes are kept, and the rules read as plain ones over the representatives' facts, when no equality
+   rests on what the group takes away: a proof of an equality (a, b), a <> b, that used a fact now gone would have, on
+   its way up from that fact, a fact of a property the equalities depend on ([rests_on]) that names a class and lost a
+   derivation, or the lost instance itself; either raises [Apart], as does such a fact proved by something else than an
+   assertion (the proof may go through the equality in question). Then the facts are derived again ([again]) *)
 let [@inline never] backward_forward c s (cands : int list) =
   let ws = c.ws and q = c.bfqs.(s) in
   plans c 0;
@@ -4072,18 +4110,16 @@ let [@inline never] backward_forward c s (cands : int list) =
   let cands = if s = 0 then module_retract c (lost_walk_d c) cands else cands in
   let f0 = if Bytes.length c.walked > 0 then lost_walk_d c else f0 in
   List.iter (fun x -> Queue.add x q) cands;
-  let booms () = while c.boom <> [] do let r = List.hd c.boom in c.boom <- List.tl c.boom; explode c f0 r done in
-  booms ();
-  while not (Queue.is_empty q) || c.boom <> [] do
-    booms ();
-    if not (Queue.is_empty q) then
+  while not (Queue.is_empty q) do
     let x = Queue.pop q in
     check_frozen c (fp ws x) (fw ws x);
-    (* a fact of a class of several things: its class is taken apart first (it is deleted there if only derived) *)
-    let cl = if c.eqon && base ws x <> 1 && now ws x = 2 then class_named c x else -1 in
-    if cl >= 0 then (c.boom <- cl :: c.boom; booms ());
+    (* a fact an equality may rest on, of a class: a derivation of it may have been what made the class *)
+    let rests = c.eqon && rests_on c.prog (fp ws x) in
+    if rests && class_named c x >= 0 then raise_notrace Apart;
     if not (has ws x 4) then begin
       check c 0 x;
+      (* or proved still, perhaps by the very equality that rests on it *)
+      if rests && has ws x 2 && base ws x <> 1 then raise_notrace Apart;
       if not (has ws x 2) then begin
         set_mark ws x 4;
         (* the instances that lose a derivation: over the state before x goes (the facts deleted before it aside),
@@ -4104,9 +4140,9 @@ let [@inline never] backward_forward c s (cands : int list) =
   for x = 0 to ws.n - 1 do Bytes.unsafe_set ws.mark x (Char.unsafe_chr (Char.code (Bytes.unsafe_get ws.mark x) land 56)) done;
   reset c.pt
 
-(* every instance of a rule (not necessarily the program's: a removed one) over the state *)
-let [@inline never] instances c ?extra ri (f : plan -> unit) =
-  let pl = compile c ?extra ri (-2) State f in
+(* every instance of a rule over the state *)
+let [@inline never] instances c ri (f : plan -> unit) =
+  let pl = compile c ri (-2) State f in
   c.round <- max_int;
   pl.run 0 0 0
 
@@ -4682,10 +4718,6 @@ and run_ ?(background = false) ?limit ?(stop = never) ?apart ~enforce ~(v0 : Sto
       end
     in
     let same = same_key && removed = [] && added_idx = [] in
-    (* the last rule that makes things the same taken away: the classes it made are taken apart by a program that still
-       reads equality, made for this group alone *)
-    let gives_same (r : Rules.t) = match r.head with Give h -> h.p = Schema.p_same | Never -> false in
-    let gen = if (not gen.eq) && removed <> [] && S.count_prop v0 Schema.p_same > 0 then make_gen ~eq:true v else gen in
     if (not same) && background () then raise Background;
     let prog =
       if not same then gen
@@ -4696,22 +4728,150 @@ and run_ ?(background = false) ?limit ?(stop = never) ?apart ~enforce ~(v0 : Sto
             !l)
     in
     incr (if prog == gen then gen_groups else spec_groups);
+    let again ?every () = again ?limit ?every ~enforce ~stop ~v0 v changes words gen in
     let go prog ~whole =
-      match reason ?limit ?apart ~enforce ~whole ~stop ~removed ~added_idx ~v0 v changes words prog same with
+      match reason ?limit ?apart ~enforce ~whole ~stop ~added_idx ~v0 v changes words prog same with
       | r -> r
-      | exception Respec (fp, fw) -> incr respecs; unsettle v [ (fp, fw) ]; reason ?limit ?apart ~enforce ~whole ~stop ~removed ~added_idx ~v0 v changes words gen same
+      | exception Respec (fp, fw) -> incr respecs; unsettle v [ (fp, fw) ]; reason ?limit ?apart ~enforce ~whole ~stop ~added_idx ~v0 v changes words gen same
     in
-    match go prog ~whole:(not same) with
-    | r -> r
-    | exception Exceeded m ->
-      (* past a data write's budget: a change of the ontology takes a change's, on the background path in the
-         threaded writer, here again from the start otherwise *)
-      if not (ontology gen v0 changes words) then raise (Refused m)
-      else if background () then raise Background
-      else go gen ~whole:true
+    let r =
+      (* a view that left out some value: which ones depends on all it holds *)
+      if v.part = 2 then again ~every:true ()
+      else if removed <> [] then again ()
+      else
+        match go prog ~whole:(not same) with
+        | r -> r
+        | exception Apart -> if background () && S.facts v >= !again_inline then raise Background else again ()
+        | exception Second _ -> again ~every:true ()
+        | exception Exceeded m -> (
+          (* past a data write's budget: a change of the ontology takes a change's, on the background path in the
+             threaded writer, here again from the start otherwise *)
+          if not (ontology gen v0 changes words) then raise (Refused m)
+          else if background () then raise Background
+          else match go gen ~whole:true with r -> r | exception Apart -> again () | exception Second _ -> again ~every:true ())
+    in
+    if enforce && added_idx <> [] && gen.eq then named_apart gen added_idx (fst r);
+    r
   end
 
-and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added_idx : int list) ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) prog same =
+(* a rule just defined names no thing of a class of several: its patterns read, and its head gives, facts of the class's
+   representative alone, which another rule or a retraction may change *)
+and named_apart prog added_idx (v : Store.view) =
+  if S.count_prop v Schema.p_same > 0 then
+    List.iter
+      (fun ri ->
+        let r = prog.rules.(ri) in
+        let see = function
+          | Query.Thing t | Val (Link t) when S.has_value v t Schema.p_same || S.count_things v Schema.p_same t > 0 ->
+            refuse "rule %s names #%d, which is the same as another thing: a thing the rules name keeps its own identity" r.name t
+          | _ -> ()
+        in
+        let pat (a : Query.pattern) = see a.e; see a.v in
+        List.iter pat r.where;
+        match r.head with Give h -> pat h | Never -> ())
+      added_idx
+
+(* What the rules derive, derived again rather than retracted, for the groups where a proof found in the old state may
+   not be one (a rule taken away, a class of equal things taken apart). [on]: the properties that depend on what the
+   group changed, its facts and its rules, read through the rules before it and after it; every property when either
+   have equality (a fact of any property is rewritten) or compute. Their derived facts are taken out of the view, and
+   the rules that give them run on what is left as rules just defined ([reason]'s [added_idx]): the recomputation of the
+   strata a change reaches (Gupta, Mumick, Subrahmanian, SIGMOD 1993). No fact can stay without a proof: outside [on] no
+   rule reads what changed, and inside it no derived fact is there to begin with. Costs what defining these rules on
+   the database does. The group's changes are then the difference between the two states. *)
+and again ?limit ?(every = false) ~enforce ~stop ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) gen =
+  incr agains;
+  let np = Schema.count v.schema in
+  let rules = List.map snd (written v0) @ Array.to_list gen.src in
+  let on = Bytes.make np '\000' in
+  let set p = if p < np && p >= 0 && Bytes.get on p = '\000' then (Bytes.set on p '\001'; true) else false in
+  let whole = every in
+  let every () = Bytes.fill on 0 np '\001' in
+  let gives (r : Rules.t) = match r.head with Give h -> if h.p < 0 then -1 else Rules.head_prop h.p | Never -> -2 in
+  (* a variable property reads and gives any *)
+  let reads (r : Rules.t) = List.exists (fun (a : Query.pattern) -> let p = Rules.base_prop a.p in p < 0 || p >= np || Bytes.get on p <> '\000') r.where in
+  if whole || List.exists (fun (r : Rules.t) -> Rules.has_exprs r || gives r = Schema.p_same) rules then every ()
+  else begin
+    Array.iter (fun (ch : Group.change) -> ignore (set ch.p)) changes;
+    (* the rules of one state alone *)
+    let old = List.map snd (written v0) in
+    let one = List.filter (fun r -> not (List.mem r old && Array.mem r gen.src)) rules in
+    List.iter (fun r -> match gives r with -1 -> every () | p -> ignore (set p)) one;
+    let more = ref true in
+    while !more do
+      more := false;
+      List.iter (fun r -> match gives r with -2 -> () | -1 -> if Bytes.contains on '\000' && reads r then (every (); more := true) | p -> if p < np && Bytes.get on p = '\000' && reads r && set p then more := true) rules
+    done
+  end;
+  let on p = p >= 0 && p < np && Bytes.get on p <> '\000' in
+  (* no write asserts an aggregate's property (as in [reason]) *)
+  if gen.stratified then
+    Array.iter
+      (fun (ch : Group.change) ->
+        if ch.kind <> Retracted && ch.p >= 0 && ch.p < Array.length gen.agg_rule && gen.agg_rule.(ch.p) >= 0 then raise (Refused (agg_message v ch.p)))
+      changes;
+  (* the derived facts of these properties, out *)
+  let es = buf_create 256 and ps = buf_create 256 and ws = buf_create 256 in
+  for p = 0 to np - 1 do
+    if on p && not (El_hook.is_output v p) then S.iter_derived v p (fun e w -> buf_push es e; buf_push ps p; buf_push ws w)
+  done;
+  let arr b n = Array.init n (fun i -> buf_get b i) in
+  let put v n es ps ws ~old ~state =
+    let o = Store.fact_order es ps ws n in
+    let at a = Array.map (fun i -> a.(i)) o in
+    S.set_sorted ~olds:(Array.make n old) v (at es) (at ps) (at ws) (Array.make n state) n
+  in
+  let n = es.bn in
+  let es = arr es n and ps = arr ps n and ws = arr ws n in
+  let told = put (if whole then { v with part = min v.part 1 } else v) n es ps ws ~old:2 ~state:0 in
+  let added_idx =
+    List.filter (fun ri -> match gives gen.rules.(ri) with -2 -> true | -1 -> true | p -> on p) (List.init (Array.length gen.rules) Fun.id)
+  in
+  let limit = n + match limit with Some l -> l | None -> !budget_base + (!budget_per * Array.length changes) + (!change_per * S.facts v0) in
+  (* a view without some things: where the rules give a value too many, they are run again giving none there, from what
+     is told, until they give none too many; each run has one more (class, property) or fewer classes. The classes of
+     [left] are those of every run before, joined *)
+  let left = unsaid () in
+  let rec go () =
+    match reason ~limit ~before:v0 ~left ~enforce ~whole:true ~stop ~added_idx ~v0:told told [||] [||] gen false with
+    | r -> r
+    | exception Second (w, l) ->
+      let grew = ref false in
+      S.iter_prop w Schema.p_same (fun x y ->
+          let x = root left x and y = root left y in
+          if x <> y then (Hashtbl.replace left.cls x y; grew := true));
+      let props = Hashtbl.fold (fun (x, p) () l -> (x, p) :: l) left.props l in
+      List.iter (fun (x, p) -> let k = root left x, p in if not (Hashtbl.mem left.props k) then (Hashtbl.replace left.props k (); grew := true)) props;
+      if not !grew then failwith "a value the rules may not give was given";
+      go ()
+  in
+  let v', derived = go () in
+  (* the difference with the state the group left *)
+  let gone = ref [] and k = ref 0 in
+  let ge = Array.make n 0 and gp = Array.make n 0 and gw = Array.make n 0 in
+  for i = 0 to n - 1 do
+    if S.state v' es.(i) ps.(i) ws.(i) = 0 then begin
+      ge.(!k) <- es.(i); gp.(!k) <- ps.(i); gw.(!k) <- ws.(i); incr k;
+      gone := { Group.kind = Underived; e = es.(i); p = ps.(i); v = value_of v ps.(i) ws.(i) } :: !gone
+    end
+  done;
+  let word (ch : Group.change) = match S.word v' ch.v with Some w -> w | None -> -1 in
+  let fresh = List.filter_map (fun (ch : Group.change) -> let w = word ch in if S.state v ch.e ch.p w = 2 then None else Some (ch, w)) (Array.to_list derived) in
+  let v = { v with dict = v'.dict; part = v'.part } in
+  let v = put v !k (Array.sub ge 0 !k) (Array.sub gp 0 !k) (Array.sub gw 0 !k) ~old:2 ~state:0 in
+  let a = Array.of_list fresh in
+  let get f = Array.map f a in
+  let v = put v (Array.length a) (get (fun ((c : Group.change), _) -> c.e)) (get (fun ((c : Group.change), _) -> c.p)) (get snd) ~old:0 ~state:2 in
+  (* a fact no longer asserted that a rule still gives: one change, not two *)
+  let retracted = Hashtbl.create 16 in
+  Array.iteri (fun i (ch : Group.change) -> if ch.kind = Group.Retracted then Hashtbl.replace retracted (ch.e, ch.p, words.(i)) ()) changes;
+  let changes =
+    Array.mapi (fun i (ch : Group.change) -> if ch.kind = Group.Retracted && S.state v ch.e ch.p words.(i) = 2 then { ch with kind = Group.Now_derived } else ch) changes
+  in
+  let fresh = List.filter_map (fun ((ch : Group.change), w) -> if Hashtbl.mem retracted (ch.e, ch.p, w) then None else Some ch) fresh in
+  v, Array.concat [ changes; Array.of_list (List.rev !gone); Array.of_list fresh ]
+
+and reason ?limit ?apart ?before ?left ~enforce ~whole ~stop ~(added_idx : int list) ~(v0 : Store.view) (v : Store.view) (changes : Group.change array) (words : int array) prog same =
     Option.iter (fun a -> a.an <- 0) apart;
     let reads p = if p < prog.np then Char.code (Bytes.unsafe_get prog.reads p) else 0 in
     (* an aggregate's property holds only what its rule gives: no write asserts it, under the rules after the group (a
@@ -4730,6 +4890,10 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
     with_ctx ~prog v (fun c ->
         let ws = c.ws in
         c.v0 <- v0;
+        c.before <- Option.value before ~default:v0;
+        c.enforce <- enforce;
+        c.viewed <- v.part > 0;
+        c.left <- (match left with Some u -> u | None -> unsaid ());
         c.limit <-
           (match limit with
            | Some l -> l
@@ -4783,7 +4947,15 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
                 if base ws x = 0 && not (has ws x 16) then begin
                   set_mark ws x 16;
                   set_now ws x 2;
-                  cands := x :: !cands
+                  cands := x :: !cands;
+                  (* a member's fact: its rewriting, the representative's, loses it *)
+                  if c.eqon then begin
+                    let e = rep_of c ch.e and w = if ptype c.v ch.p = link_code then rep_of c words.(i) else words.(i) in
+                    if e <> ch.e || w <> words.(i) then begin
+                      let y = intern c e ch.p w in
+                      if base ws y = 2 then cands := y :: !cands else if rests_on prog ch.p then raise_notrace Apart
+                    end
+                  end
                 end
               | Added when r land 1 <> 0 && base ws x = 1 && round ws x <> 0 ->
                 (* a fact naming a thing that is not its representative: its rewriting is what the rules read *)
@@ -4796,45 +4968,6 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
               | _ -> ()
             end)
           changes;
-        (* the facts a removed rule gave: each loses a derivation; an aggregate's, every fact of its property. Its
-           instances are those of the state before the group, which made them: the group may take away what its body
-           read, or write what its Not found absent, beside the rule (a transaction, a Revert, a view without some
-           things), and no other rule may read that *)
-        if removed <> [] then
-          with_ctx ~prog:(fst (programs v0)) v0 (fun b ->
-              b.stop <- stop;
-              List.iter
-                (fun (r : Rules.t) ->
-                  let sh = Rules.split r in
-                  match sh.pos.head with
-                  | Never -> ()
-                  | Give h when h.p = Schema.p_same ->
-                    (* a removed equality: the classes its instances made are derived again *)
-                    if c.eqon then instances b ~extra:r (-1) (fun pl -> c.boom <- rep_of c pl.he :: c.boom)
-                  | Give h when sh.agg <> None ->
-                    if Schema.find c.v.schema h.p <> None then iter_all c h.p (fun e w -> cands := intern c e h.p w :: !cands)
-                  | Give h ->
-                    (* a rule over properties that were gone before had no instance *)
-                    if List.for_all (fun (a : Query.pattern) -> a.p < 0 || Schema.find v0.schema a.p <> None) sh.pos.where
-                       && (h.p < 0 || Schema.find c.v.schema h.p <> None)
-                    then
-                      instances b ~extra:r (-1) (fun pl ->
-                          if pl.hok then begin
-                            let x = find ws pl.he pl.hp pl.hw in
-                            if x >= 0 then cands := x :: !cands
-                            else if S.state c.v pl.he pl.hp pl.hw = 2 then cands := add ws pl.he pl.hp pl.hw 2 :: !cands
-                          end))
-                removed);
-        (* no rule left: every derived fact goes (the EL reasoner's aside, which is no rule of these), and every class is
-           taken apart. By the instances above those are already all of them; an engine before this one could leave
-           derived facts without a proof, or miss some: its databases are put right by undefining their rules and
-           defining them again *)
-        if removed <> [] && Array.length prog.src = 0 then
-          for p = 0 to Schema.count v.schema - 1 do
-            if p = Schema.p_same then (if c.eqon then S.iter_derived c.v p (fun _ w -> c.boom <- rep_of c w :: c.boom))
-            else if not (El_hook.is_output c.v p) then
-              S.iter_derived c.v p (fun e w -> if find ws e p w < 0 then cands := add ws e p w 2 :: !cands)
-          done;
         let cands = List.rev !cands in
         (* with strata, a candidate no rule gives (any more: a removed rule's) and not asserted is gone before the
            strata, so that their aggregates and Nots read it absent. First, as B/F does, the instances each takes away,
@@ -4874,14 +5007,12 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
             Array.iteri
               (fun m parts ->
                 if parts <> [] && prog.strat.(m) = s then
-                  if List.exists (fun ri -> List.mem ri added_idx) parts
-                     || List.exists (fun (r : Rules.t) -> r.name = prog.src.(m).name && Rules.is_over_rule r) removed
-                  then over_all c m
+                  if List.exists (fun ri -> List.mem ri added_idx) parts then over_all c m
                   else over_rule c m ins del)
               prog.over_parts;
             flips c s ins ~present:true (on_lost c);
           end;
-          if cands_s <> [] || (not (Queue.is_empty c.bfqs.(s))) || c.boom <> [] then backward_forward c s cands_s;
+          if cands_s <> [] || (not (Queue.is_empty c.bfqs.(s))) then backward_forward c s cands_s;
           (* an added rule: the facts it gives over the state, at round 1; the module of an added closure, from
              scratch *)
           let adding = List.filter (fun ri -> not (prog.never.(ri) || prog.in_module.(ri) || prog.aggs.(ri) <> None) && prog.strat.(ri) = s) added_idx in
@@ -4905,20 +5036,6 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
             prog.modules;
           (* round 0: the group's asserted additions; with strata, every fact the group made present so far (the
              lower strata's, this stratum's aggregates'), their rounds set to 0 *)
-          (* the asserted facts of the classes taken apart: round 0 too, in every stratum; one that still names a member
-             of another class, by its rewriting, as an addition is *)
-          List.iter
-            (fun x ->
-              if now ws x = 1 then begin
-                let e = fe ws x and p = fp ws x and w = fw ws x in
-                let e' = rep_of c e and w' = if ptype c.v p = link_code then rep_of c w else w in
-                if e' <> e || w' <> w then emit_fact c (-1) e' p w' 1
-                else if round ws x <> 0 then (set_round ws x 0; first := x :: !first)
-              end)
-            c.refill;
-          let refilled = Hashtbl.create 8 in
-          if prog.stratified then List.iter (fun x -> if now ws x = 1 && round ws x = 0 then Hashtbl.replace refilled x ()) c.refill
-          else c.refill <- [];
           let first =
             if not prog.stratified then List.rev !first
             else begin
@@ -4927,7 +5044,7 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
                  a join reads them at any position *)
               let l = ref [] in
               for x = ws.n - 1 downto 0 do
-                if now ws x > 0 then if old ws x = 0 || Hashtbl.mem refilled x then (set_round ws x 0; l := x :: !l) else if round ws x >= 0 then set_round ws x (-1)
+                if now ws x > 0 then if old ws x = 0 then (set_round ws x 0; l := x :: !l) else if round ws x >= 0 then set_round ws x (-1)
               done;
               !l
             end
@@ -4936,7 +5053,7 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
             let _, del = changed c in
             flips c s del ~present:false (fun pl -> emit_at c pl 1)
           end;
-          if first <> [] || c.nn > 0 then begin
+          if first <> [] || c.nn > 0 || c.pend <> [] then begin
             let n = List.length first in
             let a = ints (max 1 n) 0 in
             List.iteri (fun i x -> A.unsafe_set a i x) first;
@@ -5080,13 +5197,23 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
         in
         (* the schema's own rules over derived facts: one value for a one-valued property; a unique value once (a
            module's facts are of a property that takes many, none unique) *)
-        Array.iteri
-          (fun i (ch : Group.change) ->
-            if i < in_ws && ch.kind = Group.Derived then
+        let extra = ref [] in
+        let check_one (ch : Group.change) =
               match Schema.find v'.schema ch.p with
               | Some d when (not d.many) || d.unique ->
                 let x = match S.word v' ch.v with Some w -> find ws ch.e ch.p w | None -> -1 in
                 let rn = if x >= 0 && rule ws x >= 0 then rule_name c (rule ws x) else "?" in
+                if c.viewed then begin
+                  let w = match S.word v' ch.v with Some w -> w | None -> -1 in
+                  let value w = if d.typ = Value.Tlink then rep_of c w else w in
+                  (* told, or what is told of another of the class: not the rules' to leave out *)
+                  let told e w = S.state v' e ch.p w = 1 || (let x = find ws e ch.p w in x >= 0 && c.eqon && told_by_member c x <> None) in
+                  if (not d.many) && not (told ch.e w) then
+                    S.iter_values v' ch.e ch.p (fun w' -> if value w' <> value w then extra := (ch.e, ch.p) :: !extra);
+                  if d.unique && not (told ch.e w) then
+                    S.iter_things v' ch.p w (fun e -> if rep_of c e <> rep_of c ch.e then extra := (ch.e, ch.p) :: !extra)
+                end
+                else begin
                 if (not d.many) && S.count_values v' ch.e ch.p > 1 then
                   refuse "rule %s gives #%d a second value of %s, which takes one" rn ch.e d.name;
                 if d.unique then begin
@@ -5094,8 +5221,21 @@ and reason ?limit ?apart ~enforce ~whole ~stop ~(removed : Rules.t list) ~(added
                   | Some w -> if S.count_things v' ch.p w > 1 then refuse "rule %s gives %s %s, which another thing has" rn d.name (Value.to_string ch.v)
                   | None -> ()
                 end
-              | _ -> ())
-          derived;
+                end
+              | _ -> ()
+        in
+        for i = 0 to in_ws - 1 do if derived.(i).kind = Group.Derived then check_one derived.(i) done;
+        (* a value a write took back that a rule gives still, beside the one written in its place *)
+        Array.iter (fun (ch : Group.change) -> if ch.kind = Group.Now_derived then check_one ch) changes;
+        (* a class now larger than one the rules say nothing for: what they gave its other things came first *)
+        let apart () =
+          let r = ref false in
+          S.iter_prop v' Schema.p_same (fun x y -> if root c.left x <> root c.left y then r := true);
+          !r
+        in
+        let limited = c.viewed && Hashtbl.length c.left.props > 0 in
+        if !extra <> [] || (limited && apart ()) then raise_notrace (Second (v', !extra));
+        let v' = if limited then { v' with part = 2 } else v' in
         v', Array.append changes derived)
 
 (* The chains the insertion's plans read, by property (an index selection: Subotic et al., PVLDB 2018, choose the
@@ -5570,3 +5710,45 @@ let [@inline never] constants (v : Store.view) =
         List.concat_map (fun (a : Query.pattern) -> if a.p >= 0 && Rules.is_expr a.p && not (Rules.is_optional a.p) then [] else pat a) r.where
         @ match r.head with Give h when Rules.is_over h.p -> term h.e | Give h -> pat h | Never -> [])
     (Schema.rules v.schema)
+
+(* ---- every derived fact again, from what is told ----
+   For a database whose derived facts came from an engine that may have derived them wrongly (Derived): its derived
+   facts put aside, whatever gave them, every rule (the reasoner's too) is defined on what is told, as a program's Define
+   on a database that has none: so the result is the rules' model of the told facts whatever was there before. The
+   changes are the difference between the two, on the view as it is: nothing when the facts were right. Refused as
+   Define would be (a rule and a one-valued property's told value, a constraint): the view is then left as it is. *)
+let recheck ?limit ?stop (v : Store.view) =
+  let np = Schema.count v.schema in
+  let restate v (es, ps, ws) ~old ~state =
+    let n = es.bn in
+    if n = 0 then v
+    else begin
+      let arr b = Array.init n (fun i -> buf_get b i) in
+      let es = arr es and ps = arr ps and ws = arr ws in
+      let o = Store.fact_order es ps ws n in
+      let at a = Array.map (fun i -> a.(i)) o in
+      S.set_sorted ~olds:(Array.make n old) v (at es) (at ps) (at ws) (Array.make n state) n
+    end
+  in
+  let bufs () = buf_create 256, buf_create 256, buf_create 256 in
+  let push (es, ps, ws) e p w = buf_push es e; buf_push ps p; buf_push ws w in
+  let had = bufs () in
+  for p = 0 to np - 1 do S.iter_derived v p (fun e w -> push had e p w) done;
+  let told = restate v had ~old:2 ~state:0 in
+  let bare = { told with schema = List.fold_left (fun s (p, _) -> Schema.set_rule s p None) told.schema (Schema.rules told.schema) } in
+  let r, _ = run ?limit ?stop ~v0:bare told [||] [||] in
+  let gone = bufs () and more = bufs () in
+  let es, ps, ws = had in
+  for i = 0 to es.bn - 1 do
+    let e = buf_get es i and p = buf_get ps i and w = buf_get ws i in
+    if S.state r e p w = 0 then push gone e p w
+  done;
+  for p = 0 to np - 1 do S.iter_derived r p (fun e w -> if S.state v e p w = 0 then push more e p w) done;
+  let v = { v with dict = r.dict } in
+  let change kind (es, ps, ws) =
+    Array.init es.bn (fun i ->
+        let p = buf_get ps i and w = buf_get ws i in
+        { Group.kind; e = buf_get es i; p; v = (match Schema.find v.schema p with Some d -> Store.value v d.typ w | None -> Value.Int w) })
+  in
+  let changes = Array.append (change Group.Underived gone) (change Group.Derived more) in
+  restate (restate v gone ~old:2 ~state:0) more ~old:0 ~state:2, changes

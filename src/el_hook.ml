@@ -114,6 +114,12 @@ let loader_property name =
   && (let rest = String.sub name 4 (String.length name - 4) in
       (not (String.contains rest ':')) || List.exists (fun ns -> String.starts_with ~prefix:ns rest) w3c)
 
+(* the properties a program marked as naming nothing (cepheus.Unnamed) *)
+let unnamed (v : Store.view) =
+  match Schema.by_name v.schema Schema.unnamed_prop.name with
+  | None -> []
+  | Some q -> let l = ref [] in Store.iter_prop v q (fun _ p -> l := p :: !l); List.sort_uniq compare !l
+
 (* does a value of rdf/iri name its thing: an IRI does, a blank node's label does not *)
 let iri_names (v : Store.view) w =
   match Store.value v Value.Ttext w with Value.Text s -> not (String.starts_with ~prefix:"_:" s) | _ -> true

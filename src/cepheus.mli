@@ -52,7 +52,8 @@ val open_ : string -> (db, error) result
 
 val close : db -> unit
 (** Waits for the writes in flight (and a merge under way), then closes; the runs' pages leave the cache. A fork has
-    nothing to close. *)
+    nothing to close. The first close after an upgrade also waits, once, for the derived facts another version of the
+    engine wrote to be checked: a program that opens a database only to read it corrects it all the same. *)
 
 val view : db -> view
 (** The newest durable state (for a fork, its newest state). *)
@@ -675,7 +676,9 @@ val verify : string -> (int, error) result
 
 val notes : db -> string list
 (** What the last open set aside: one note for each run file that did not check or has an earlier format (a torn
-    tail cut is not noted). *)
+    tail cut is not noted). And, for a database whose rules' derived facts another version of the engine wrote: that
+    they are derived again from what is told, in the background (the database answers meanwhile, as it was), then how
+    many were corrected, in one group; or why the rules, as they stand, refuse it, the facts staying as they are. *)
 
 (** {1 Internals, for the tests and tools} *)
 
@@ -705,6 +708,9 @@ module Regex = Regex
 module Utf8 = Utf8
 module Plugin = Plugin
 module Engine = Engine
+
+module Derived = Derived
+(** The stamp of a database's derived facts (DIR/derived). *)
 module Group = Group
 module Pack = Pack
 module Pages = Pages

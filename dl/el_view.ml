@@ -8,8 +8,8 @@
    only, which nothing it reads holds, so it is the top stratum and never reads what it gave.
 
    A thing in a class position is a named class, unless it is anonymous: it has a defining fact (owl/IntersectionOf,
-   owl/UnionOf, owl/OneOf, owl/ComplementOf, owl/OnProperty) and no fact outside the owl/ vocabulary (no name, no
-   IRI). An anonymous thing is read as its expression wherever it is named; a named one with a definition is
+   owl/UnionOf, owl/OneOf, owl/ComplementOf, owl/OnProperty) and no fact that a program wrote outside the owl/
+   vocabulary (no name, no IRI); a derived fact names nothing, nor one of a property marked so (cepheus.Unnamed). An anonymous thing is read as its expression wherever it is named; a named one with a definition is
    equivalent to it (OWL's RDF mapping: the class and the expression are one set).
 
    An ontology loaded from RDF (Cepheus_rdf) is read the same: the loader's own properties (its vocabulary, and the
@@ -127,9 +127,9 @@ and vocab_ (v : Store.view) =
 
 (* ---- the ontology of a view ---- *)
 
-(* does a fact of property p, value word w, name its thing: a fact outside the owl/ vocabulary, the reasoner's
+(* may a fact of property p, value word w, name its thing: one outside the owl/ vocabulary, the reasoner's
    outputs and the RDF loader's own properties; rdf/iri when it holds an IRI, not a blank node's label *)
-let names (v : Store.view) (o : vocab) p w =
+let naming (v : Store.view) (o : vocab) p w =
   if p = o.iri then El_hook.iri_names v w
   else not (Hashtbl.mem o.owl_props p || Array.mem p o.outs || Hashtbl.mem o.loader p)
 
@@ -148,13 +148,20 @@ let declarations (v : Store.view) (o : vocab) =
   let h = Hashtbl.create 16 in
   fun c -> match Hashtbl.find_opt h c with Some b -> b | None -> let b = declaration v o c in Hashtbl.replace h c b; b
 
+(* does the fact [x p w] name x: such a fact, told (what a rule gives names nothing), its property not marked as naming
+   nothing ([unnamed], El_hook.unnamed) *)
+let names (v : Store.view) (o : vocab) ~unnamed x p w = naming v o p w && (not (List.mem p unnamed)) && Store.state v x p w = 1
+
+(* has x a fact that names it *)
+let owns (v : Store.view) (o : vocab) ~unnamed x =
+  let own = ref false in
+  Store.iter_facts v x (fun p w -> if (not !own) && names v o ~unnamed x p w then own := true);
+  !own
+
 (* a thing with a defining fact and no fact that names it: an expression, not a named class *)
 let is_anonymous (v : Store.view) (o : vocab) x =
-  let def = ref false and own = ref false in
-  Store.iter_facts v x (fun p w ->
-      if p = o.intersection_of || p = o.union_of || p = o.one_of || p = o.complement_of || p = o.on_property then def := true
-      else if names v o p w then own := true);
-  !def && not !own
+  List.exists (Store.has_value v x) [ o.intersection_of; o.union_of; o.one_of; o.complement_of; o.on_property ]
+  && not (owns v o ~unnamed:(El_hook.unnamed v) x)
 
 type read = {
   onto : El_ast.t;
@@ -163,6 +170,8 @@ type read = {
   classified : (int, unit) Hashtbl.t;  (* those the axioms name: the classes classified *)
   roles : (int, unit) Hashtbl.t;  (* the object properties the ontology names *)
   nodes : (int, El_ast.cls) Hashtbl.t;  (* an anonymous thing -> its expression *)
+  owned : (int, bool) Hashtbl.t;  (* the things read that may be expressions: has each a fact that names it *)
+  unnamed : int list;  (* the properties whose facts name nothing *)
   nominals : (int, unit) Hashtbl.t;  (* the individuals the class expressions name, and those they reach *)
 }
 
@@ -179,7 +188,7 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
   in
   (* the things with a defining fact, found once from the defining properties: only they can be anonymous, and only
      their facts are looked at *)
-  let anon = Hashtbl.create 1024 in
+  let anon = Hashtbl.create 1024 and owned = Hashtbl.create 1024 and unnamed = El_hook.unnamed v in
   List.iter (fun p -> Store.iter_prop v p (fun x _ -> Hashtbl.replace anon x None)) [ o.intersection_of; o.union_of; o.one_of; o.complement_of; o.on_property ];
   let anonymous x =
     match Hashtbl.find_opt anon x with
@@ -187,8 +196,9 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
     | Some (Some b) -> b
     | Some None ->
       let own = ref false in
-      Store.iter_facts v x (fun p w -> if (not (defining p)) && names v o p w then own := true);
+      Store.iter_facts v x (fun p w -> if (not (defining p)) && (not !own) && names v o ~unnamed x p w then own := true);
       Hashtbl.replace anon x (Some (not !own));
+      Hashtbl.replace owned x !own;
       not !own
   in
   let roles = Hashtbl.create 64 and named = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 and nominals = Hashtbl.create 16 in
@@ -214,13 +224,14 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
     | None ->
       let own = ref false and w3c = ref false and l = ref [] in
       Store.iter_facts v x (fun p w ->
-          if names v o p w then own := true
+          if naming v o p w then (if (not !own) && names v o ~unnamed x p w then own := true)
           else begin
             if Hashtbl.mem o.loader p then w3c := true;
             if not (Array.mem p o.outs || List.mem p axioms || p = o.iri) then l := (p, w) :: !l
           end);
       let k = if !own || not !w3c then None else Some (String.concat " " (List.map (fun (p, w) -> Printf.sprintf "%d:%d" p w) (List.sort compare !l))) in
       Hashtbl.replace blank x k;
+      if !w3c then Hashtbl.replace owned x !own;
       k <> None
   in
   (* an expression's class and the defining facts it reads *)
@@ -328,8 +339,9 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
         if c <> o.thing && c <> o.nothing && not (Hashtbl.mem seen c) && not (declaration c) then begin
           Hashtbl.replace seen c ();
           (* a named class only the data names is no class of the ontology: not classified (its individuals get it
-             as a type, and what ⊤ gets) *)
-          if anonymous c then (let cc, _ = cl c in add (El_ast.Sub (cc, cc)) [])
+             as a type, and what ⊤ gets). An expression only the data names is known by its right side alone (⊥ ⊑ c): on a
+             left side too, it would be deduced of other individuals, which it is not when they are saturated together *)
+          if anonymous c then (let cc, _ = cl c in add (El_ast.Sub (Nothing, cc)) [])
         end)
   end;
   (* the data: types, equalities, the facts of the ontology's object properties; without [abox], only those of the
@@ -347,7 +359,7 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
     done
   end;
   let mine x = abox || Hashtbl.mem nominals x in
-  (* without the data, the expressions its types name are still the ontology's: interned (as x ⊑ x), so that a
+  (* without the data, the expressions its types name are still the ontology's: interned (as ⊥ ⊑ x), so that a
      group's realisation finds them *)
   let individuals = Hashtbl.create 1024 in
   Store.iter_prop v o.type_ (fun x c ->
@@ -374,7 +386,7 @@ let read ?(abox = true) (v : Store.view) (o : vocab) : read =
   let items = Array.of_list (List.rev !items) in
   let named_a = Array.of_seq (Hashtbl.to_seq_keys named) in
   let onto = El_ast.make ~classes:named_a ~individuals:(Array.of_seq (Hashtbl.to_seq_keys individuals)) items in
-  { onto; facts = Array.of_list (List.rev !srcs); named; classified; roles; nodes; nominals }
+  { onto; facts = Array.of_list (List.rev !srcs); named; classified; roles; nodes; owned; unnamed; nominals }
 
 (* ---- the ontology's saturation, kept between groups ---- *)
 
@@ -383,7 +395,7 @@ exception Too_big of string
 (* the axioms saturated without the data (but for the individuals they name), with what the data's realisation
    reads of them; kept for the groups that write data only, while the ontology's facts stay *)
 type base = {
-  tb : read;
+  mutable tb : read;
   ix : El_index.t;
   sat : El_sat.t;
   tax : El_tax.t;
@@ -458,15 +470,46 @@ let make_base ~caps ~threads (v : Store.view) (o : vocab) =
 
 let cache : base option Atomic.t = Atomic.make None
 
+(* The things a group of this process named, or left without a name, that may be expressions: what a kept saturation
+   read of them is compared with the view's (an ordinary write compares none: its groups rename nothing). *)
+(* (in the engine's maps of ints: a plugin finds only the modules of Stdlib its host holds, and Set is not one) *)
+let renamed : unit Store.IM.t Atomic.t = Atomic.make Store.IM.empty
+
+let rec add_renamed l =
+  let s = Atomic.get renamed in
+  if not (Atomic.compare_and_set renamed s (List.fold_left (fun s x -> Store.IM.add x () s) s l)) then add_renamed l
+
+(* the things of a group that may be expressions and that it named, or left without a name *)
+let renamings ~(v0 : Store.view) (v : Store.view) (o : vocab) (changes : Group.change array) =
+  let unnamed = El_hook.unnamed v and l = ref [] in
+  let may_be_expression e =
+    List.exists (Store.has_value v e) [ o.intersection_of; o.union_of; o.one_of; o.complement_of; o.on_property ]
+    || (o.iri >= 0 && Hashtbl.fold (fun p () r -> r || Store.has_value v e p) o.loader false)
+  in
+  Array.iter
+    (fun (ch : Group.change) ->
+      match ch.kind with
+      | (Added | Retracted | Now_asserted | Now_derived)
+        when ch.e >= Schema.first_thing && (not (List.mem ch.e !l)) && not (Hashtbl.mem o.owl_props ch.p || Hashtbl.mem o.loader ch.p) && may_be_expression ch.e
+             && owns v0 o ~unnamed ch.e <> owns v o ~unnamed ch.e -> l := ch.e :: !l
+      | _ -> ())
+    changes;
+  !l
+
 (* the kept saturation, if the view's ontology is the one it was made of: by identity (the runs and the stamps of the
-   ontology's properties), else by the axioms read again *)
+   ontology's properties, the same things named), else by the axioms read again *)
 let cached (v : Store.view) (o : vocab) =
   match Atomic.get cache with
   | Some b when b.key = Schema.rules_key v.schema ->
-    if v.runs == b.runs && List.for_all (fun (p, st) -> Store.same_stamp (Store.stamp v p (-1)) st) b.stamps then Some b
+    let unnamed = El_hook.unnamed v in
+    if v.runs == b.runs && List.for_all (fun (p, st) -> Store.same_stamp (Store.stamp v p (-1)) st) b.stamps && unnamed = b.tb.unnamed
+       && Store.IM.fold (fun x () same -> same && match Hashtbl.find_opt b.tb.owned x with None -> true | Some own -> own = owns v o ~unnamed x) (Atomic.get renamed) true
+    then Some b
     else begin
       let tb = read ~abox:false v o in
-      if Array.map (fun (i : El_ast.item) -> i.ax) tb.onto.items = Array.map (fun (i : El_ast.item) -> i.ax) b.tb.onto.items then begin
+      if Array.map (fun (i : El_ast.item) -> i.ax) tb.onto.items = Array.map (fun (i : El_ast.item) -> i.ax) b.tb.onto.items
+         && Hashtbl.length tb.classified = Hashtbl.length b.tb.classified then begin
+        b.tb <- tb;
         b.runs <- v.runs;
         b.stamps <- List.map (fun p -> p, Store.stamp v p (-1)) (tbox_props o);
         Some b
@@ -721,11 +764,13 @@ let after ~(v0 : Store.view) ~limit (v : Store.view) (changes : Group.change arr
       let threads = if !threads > 0 then !threads else !Bulk.threads in
       let caps = !caps in
       let rules_changed = Schema.rules_key v0.schema <> Schema.rules_key v.schema in
+      let renamings = if on && on0 && there v0 then renamings ~v0 v o changes else [] in
+      if renamings <> [] then add_renamed renamings;
       (* what to do: everything (the rules or the ontology changed, or it is inconsistent), the data a group touched,
          or nothing *)
       let plan =
         if not on then `Off
-        else if rules_changed || on0 <> on || (not (there v0)) || tbox_change o changes || inconsistent_in v o || of_nothing v o then `All
+        else if rules_changed || on0 <> on || (not (there v0)) || tbox_change o changes || renamings <> [] || El_hook.unnamed v0 <> El_hook.unnamed v || inconsistent_in v o || of_nothing v o then `All
         else
           match cached v o with
           | None ->

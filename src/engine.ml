@@ -75,6 +75,9 @@ type t = {
   published : Store.view Atomic.t;  (* durable groups only (G5) *)
   mutable stopped : error option;  (* after a failed write or fsync: nothing more is confirmed (G10) *)
   mutable notes : string list;  (* what recovery found and did *)
+  mutable sound : int;
+      (* the group from which the rules' derived facts are this engine's (Derived), 0 when they may be another's: they
+         are then derived again, in the background (Recheck) *)
   at : Journal.position Atomic.t;  (* the journal's end after the last durable frame: where a merge's replay starts *)
   mutable merged : int;  (* the group of the newest run *)
   closed : bool Atomic.t;  (* close ran: a second one does nothing *)
@@ -874,6 +877,15 @@ let rec mkdirs disk d =
   end
 
 
+(* DIR/derived written: at a close, the group it closes at; else open. One that cannot be written (a full disk) only has
+   the facts derived again at the next open *)
+let stamp ?(at = -1) t =
+  try if t.sound > 0 || t.disk.exists (Derived.file t.dir) then Derived.write t.disk t.dir { engine = Derived.engine; since = t.sound; at }
+  with Disk.Io _ -> ()
+
+(* the derived facts are this engine's from group [n] on (0: no longer known to be) *)
+let sound_from t n = t.sound <- n; stamp t
+
 (* Opens or creates the database in [dir]: recovery = newest snapshot that checks, then the journal after it.
    [buffer]: the database is opened by a server whose commit buffer (Wal) will force its journal; given the database's
    id, the frames the buffer holds for it, which recovery writes again into the journal. [bootstrap] false: a new
@@ -1025,8 +1037,9 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
         end;
         (* a journal whose groups passed 2^31 - 1 under a meta file that does not say so (a copy of an older one) *)
         if !v.wide && not wide then write_meta disk dir id ~wide:true;
+        let sound = if fresh then 1 else Derived.sound (Derived.read disk dir) ~clean ~group:!v.group in
         let t =
-          { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes;
+          { disk; dir; id; journal; working = !v; published = Atomic.make !v; stopped = None; notes; sound;
             at = Atomic.make (Journal.position journal); merged = !merged; closed = Atomic.make false; pm = Mutex.create ();
             merged_runs = Atomic.make 0; due_merges = Atomic.make 0; light = 0; merged_us = Atomic.make 0; merged_bytes = Atomic.make 0;
             provisional = []; erasures = !pending; erase_since = disk.now (); erase_merges = 0; keys_left = []; on_erase;
@@ -1062,6 +1075,7 @@ let open_ ?(id_source = random_id) ?buffer ?raft ?bootstrap_time ?(bootstrap = t
              prerr_endline
                (Printf.sprintf "cepheus: %s: the compaction of its %d erasures failed, they wait for the next one: %s" dir
                   (List.length t.erasures) (reason_of e))));
+        stamp t;
         Ok t
       with
       | Journal.Damaged m | Pages.Unreadable m -> release (); Error (Damaged m)
@@ -1090,7 +1104,10 @@ let close t =
       | () -> Journal.forced t.journal
       | exception Disk.Io m -> prerr_endline ("cepheus: the journal could not be forced at close: " ^ m); false
     in
-    if t.stopped = None && forced then t.disk.close (t.disk.openf (Filename.concat t.dir "closed") true);
+    if t.stopped = None && forced then begin
+      stamp ~at:t.working.group t;
+      t.disk.close (t.disk.openf (Filename.concat t.dir "closed") true)
+    end;
     drop_runs (Array.to_list t.working.runs);
     List.iter (fun (_, f) -> try t.disk.remove f with Disk.Io _ -> ()) (Mutex.protect t.pm (fun () -> let l = t.provisional in t.provisional <- []; l));
     t.disk.unlock (Filename.concat t.dir "lock")
@@ -1100,6 +1117,7 @@ let close t =
 
 type req = {
   mutable w : Resolve.op list * int * string;  (* emptied once a large group is mapped: see [prepare] *)
+  recheck : bool;  (* no write: every derived fact again (Recheck) *)
   mutable handed : bool;  (* in a batch the syncer has: the syncer answers it, never the writer *)
   mutable res : (receipt, error) result option;
   rm : Mutex.t;
@@ -1108,11 +1126,12 @@ type req = {
 
 (* a request nobody has answered: the one way to make one, here and in the server ([rm], [rc]: the caller's own, when
    it waits for several) *)
-let request ?(rm = Mutex.create ()) ?(rc = Condition.create ()) w = { w; handed = false; res = None; rm; rc }
+let request ?(rm = Mutex.create ()) ?(rc = Condition.create ()) ?(recheck = false) w = { w; recheck; handed = false; res = None; rm; rc }
 
-(* Apply: a replica's frame from its primary, or a Raft cluster's frame of another leader: [req]'s result once it is
+(* Recheck: every derived fact again (Reason.recheck), as a change of the rules, and the difference written as one group,
+   none when there is none. Apply: a replica's frame from its primary, or a Raft cluster's frame of another leader: [req]'s result once it is
    durable here. Wake: a background domain is done (a merge, a change): the writer looks, even when no write comes *)
-type control = Write of req | Snapshot of req | Apply of req * frame | Wake | Tidy | Stop
+type control = Write of req | Recheck of req | Snapshot of req | Apply of req * frame | Wake | Tidy | Stop
 
 (* ---- Merging in the background ----
    The writer never stops for a merge: another domain writes the new base's file from the working view of the
@@ -1511,7 +1530,8 @@ let change_run ~wake t ch (w0 : Store.view) =
      let apart = Reason.apart ~min:(if Store.provisionals w0.runs >= max_provisional then max_int else !change_run_min) in
      let reason ~v0 v changes words =
        limit := !Reason.budget_base + (!Reason.budget_per * Array.length changes) + (!Reason.change_per * Store.facts v0);
-       Reason.run ~limit:!limit ~stop:ch.stop ~apart ~v0 v changes words
+       if ch.creq.recheck then Reason.recheck ~limit:!limit ~stop:ch.stop v
+       else Reason.run ~limit:!limit ~stop:ch.stop ~apart ~v0 v changes words
      in
      match Resolve.resolve (Store.fork w0) ~n:(w0.group + 1) ~time:0 ~by ~why ~reason ops with
      | Error e -> ended (of_resolve e)
@@ -1593,6 +1613,8 @@ type live = {
   mutable waiting : (req * Store.view) list;  (* the changes that wait for it, or for the merge in flight, oldest first *)
   mutable held : req option;  (* the change the writer is starting or installing, in neither of the two: a fault
                                  there still answers it *)
+  mutable leads : unit -> bool;  (* Raft: this server leads now, so that a group of its own can be committed *)
+  mutable checking : bool;  (* a Recheck of its own waits or runs, or was refused: none other until the next open *)
   mutable quiet : int;  (* the working view's group at the last Tidy: the same at the next one, the writer was idle *)
 }
 
@@ -1678,6 +1700,7 @@ let break_lineage l =
 let roll_back l =
   if l.rollback then begin
     l.e.working <- Atomic.get l.e.published;
+    if l.e.sound > l.e.working.group then sound_from l.e 0;
     sweep l.e;
     break_lineage l;
     Mutex.protect l.sm (fun () -> l.rollback <- false)
@@ -1859,6 +1882,49 @@ let to_merge l (b : batch) =
     if needs_compaction l.e.working && delta_weight l.e.working > l.retry && l.e.stopped = None && l.change = None && l.waiting = [] then
       l.merging <- Some (start_merge ~wake:(fun () -> ignore (submit l Wake)) l.e l.e.working)
 
+let new_text = Conflict "the change met a text the writer had not interned"
+
+(* a Recheck that found every derived fact right: no group *)
+exception Nothing
+
+(* what a Recheck corrected, said once: the group and how many facts *)
+let corrected t n k =
+  let m = Printf.sprintf "%d derived facts another version of the engine had written wrongly were corrected at group %d" k n in
+  t.notes <- t.notes @ [ m ];
+  prerr_endline (Printf.sprintf "cepheus: %s: %s" t.dir m)
+
+(* a Recheck by the writer itself, when the rules compute texts the database lacks (the background interns none): the
+   questions go on, the writes wait for it *)
+let recheck_here l r =
+  let t = l.e in
+  settle l;
+  let n = t.working.group + 1 in
+  let _, by, why = r.w in
+  let limit = !Reason.budget_base + (!Reason.change_per * Store.facts t.working) in
+  let found = ref 0 in
+  let reason ~v0:_ v _ _ =
+    let v, cs = Reason.recheck ~limit v in
+    if cs = [||] then raise Nothing;
+    found := Array.length cs;
+    v, cs
+  in
+  match Resolve.resolve t.working ~n ~time:(t.disk.now ()) ~by ~why ~reason [] with
+  | exception Nothing -> sound_from t t.working.group; deliver r (Ok { group = t.working.group; things = [] })
+  | exception Pages.Unreadable m -> deliver r (Error (Damaged m))
+  | exception ((Failure _ | Invalid_argument _ | Not_found) as e) -> deliver r (Error (Invalid ("a fault: " ^ Printexc.to_string e)))
+  | Error e -> deliver r (Error (of_resolve e))
+  | Ok (v, g, things) ->
+    let body = Buffer.create 4096 in
+    Group.encode body g;
+    if Buffer.length body > !frame_limit then deliver r (Error (too_large (Buffer.length body)))
+    else begin
+      t.working <- v;
+      corrected t n !found;
+      sound_from t n;
+      hand l { results = [| Ok { group = n; things } |]; groups = [ g ]; rest = []; body; first = n; count = 1; after = v; runs = [];
+               pending = None; large = large_group g; own = true; change = None } [| r |]
+    end
+
 (* The change's install, by the writer: the groups logged since the background was ready, the asserted part again
    against the working view (its Expects; the same as the build's, or Conflict), the frame (the asserted changes in
    their order, then the difference as derived changes), handed to the syncer; the change's view adopted. In a Raft
@@ -1885,7 +1951,7 @@ let install_change l ch (b : built) =
                asserted b.own
         in
         if not same then raise (Interfered (Conflict "the facts of the change were written meanwhile"));
-        if not (Store.IM.is_empty bv.dict.extra) then raise (Interfered (Conflict "the change met a text the writer had not interned"));
+        if not (Store.IM.is_empty bv.dict.extra) then raise (Interfered new_text);
         (* the view adopted: the writer's dictionary (the same numbers), its things marked touched *)
         let tb = v.touched in
         Store.tbits_union tb bv.ftouched;
@@ -1910,6 +1976,8 @@ let install_change l ch (b : built) =
         let nt = Hashtbl.fold (fun _ st n -> if derived st then n + 1 else n) b.diff 0 in
         let nr = match b.run with Some ro -> ro.facts.n - ro.nt | None -> 0 in
         let nd = nt + nr in
+        if ch.creq.recheck && nd = 0 && first = [] then raise Nothing;
+        if ch.creq.recheck then corrected t n nd;
         if nd > b.limit then raise (Interfered (Invalid (Printf.sprintf "a change of the rules or the ontology derived more than %d facts" b.limit)));
         let de = Array.make nt 0 and dp = Array.make nt 0 and dw = Array.make nt 0 and ds = Array.make nt 0 in
         let i = ref 0 in
@@ -1967,10 +2035,39 @@ let install_change l ch (b : built) =
           Ok ()
         end
     with
-    | Ok () -> Histogram.record install_us (Journal.clock () - t0)
+    | Ok () -> Histogram.record install_us (Journal.clock () - t0); if ch.creq.recheck then sound_from t t.working.group
     | Error e -> drop_run t b; deliver ch.creq (Error e)
+    | exception Nothing -> drop_run t b; sound_from t t.working.group; deliver ch.creq (Ok { group = t.working.group; things = [] })
+    | exception Interfered e when ch.creq.recheck && e == new_text -> drop_run t b; recheck_here l ch.creq
     | exception Interfered e -> drop_run t b; deliver ch.creq (Error e)
-    | exception Pages.Unreadable m -> drop_run t b; deliver ch.creq (Error (Damaged m)))
+    | exception Pages.Unreadable m -> drop_run t b; deliver ch.creq (Error (Damaged m))
+    (* nobody asked for a Recheck: a fault of ours in it stops no writer *)
+    | exception ((Failure _ | Invalid_argument _ | Not_found) as e) when ch.creq.recheck ->
+      drop_run t b; deliver ch.creq (Error (Invalid ("a fault: " ^ Printexc.to_string e))))
+
+(* the writer's own Recheck, asked while the derived facts may be another engine's: at the start, and again at a tick or
+   after a write when one met a write that changed the rules, or a server that did not lead yet. A replica asks none:
+   its primary does. *)
+let recheck_why = "cepheus: derived again"
+
+let recheck_due l =
+  if l.e.sound = 0 && (not l.checking) && (not l.replica) && l.e.stopped = None && ((not l.raft) || l.leads ()) then begin
+    l.checking <- true;
+    l.waiting <- l.waiting @ [ (request ~recheck:true ([], 0, recheck_why), l.e.working) ]
+  end
+
+(* [r]'s end: what the rules refuse as they stand (two values of a one-valued property, a constraint) is said, and
+   the facts stay as they are; a write or another leader in its way has it tried again *)
+let recheck_ended l r =
+  match r.res with
+  | Some (Error (Conflict _)) when r.recheck -> l.checking <- false
+  | Some (Error e) when r.recheck && is_not_leader e -> l.checking <- false
+  | Some (Error Closed) | Some (Ok _) | None -> ()
+  | Some (Error e) when r.recheck ->
+    let m = "its derived facts, written by another version of the engine, stay as they are: derived again, they are refused: " ^ message e in
+    l.e.notes <- l.e.notes @ [ m ];
+    prerr_endline (Printf.sprintf "cepheus: %s: %s" l.e.dir m)
+  | Some (Error _) -> ()
 
 (* the change in the background, if it is done: installed or answered; else the next waiting one started, when no
    merge is in flight. A start interns the change's texts into the working view, then forks it. *)
@@ -1990,6 +2087,7 @@ let rec poll_change l =
        | Built b -> install_change l ch b
        | Ended e -> deliver ch.creq (Error e));
       l.held <- None;
+      recheck_ended l ch.creq;
       Option.iter (fun join -> join ()) ch.cdom;
       poll_change l)
   | None -> (
@@ -2033,6 +2131,7 @@ let finish_change l =
 
 let writer l () =
   let go = ref true in
+  (try if l.e.sound = 0 then (recheck_due l; poll_change l) with e -> ignore (broken l.e "writer" e));
   while !go do
     Mutex.lock l.m;
     while l.queue = [] do Condition.wait l.c_req l.m done;
@@ -2116,6 +2215,11 @@ let writer l () =
         (match l.change with Some ch when Mutex.protect ch.cm (fun () -> ch.backlog) > change_backlog -> finish_change l | _ -> ());
         poll_change l;
         handle (List.map (fun r -> Write r) left @ rest)
+      | Recheck r :: rest ->
+        if l.replica then deliver r (Error (Busy "this database is a replica: its derived facts are its primary's"))
+        else l.waiting <- l.waiting @ [ (r, l.e.working) ];
+        poll_change l;
+        handle rest
       | Snapshot r :: rest ->
         finish_change l;
         finish_merge l;
@@ -2136,9 +2240,11 @@ let writer l () =
       | Wake :: rest ->
         switch_if_ready l;
         poll_change l;
+        if l.e.sound = 0 then (recheck_due l; poll_change l);
         if l.merging = None then erase_if_due l;
         handle rest
       | Tidy :: rest ->
+        if l.e.sound = 0 then (recheck_due l; poll_change l);
         (* no group since the last tick: a tier of runs a load left is merged now, in the background, as a merge of
            the delta is (the reads stop paying for each of its runs); after a merge that failed (a full disk), not
            before the delta's next [compact_min] changes, as the delta's merges wait ([retry]) *)
@@ -2163,7 +2269,7 @@ let writer l () =
         l.waiting <- [];
         finish_merge l;
         wait_idle l;
-        List.iter (function Write r | Snapshot r | Apply (r, _) -> deliver r (Error Closed) | Wake | Tidy | Stop -> ()) rest;
+        List.iter (function Write r | Recheck r | Snapshot r | Apply (r, _) -> deliver r (Error Closed) | Wake | Tidy | Stop -> ()) rest;
         go := false
     in
     match handle items with
@@ -2178,19 +2284,21 @@ let writer l () =
       l.held <- None;
       List.iter (fun (r, _) -> refuse r) l.waiting;
       l.waiting <- [];
-      List.iter (function Write r | Snapshot r | Apply (r, _) -> refuse r | Wake | Tidy -> () | Stop -> go := false) items
+      List.iter (function Write r | Recheck r | Snapshot r | Apply (r, _) -> refuse r | Wake | Tidy -> () | Stop -> go := false) items
   done;
   Mutex.lock l.sm;
   l.closed <- true;
   Condition.broadcast l.c_sync;
   Mutex.unlock l.sm
 
-let start ?(follow = no_follow) ?(replica = false) ?(raft = false) e =
+let start ?(follow = no_follow) ?(replica = false) ?(raft = false) ?(recheck = true) e =
   let l =
     { e; m = Mutex.create (); c_req = Condition.create (); queue = []; sm = Mutex.create (); c_sync = Condition.create ();
       to_sync = None; syncing = false; joins = None; closed = false; merging = None; retry = 0; follow; replica; raft;
-      propose = (fun _ _ _ -> Error (Busy "no Raft yet")); rollback = false; change = None; waiting = []; held = None; lineage = 0; quiet = -1 }
+      propose = (fun _ _ _ -> Error (Busy "no Raft yet")); rollback = false; change = None; waiting = []; held = None; lineage = 0; leads = (fun () -> false); checking = not recheck; quiet = -1 }
   in
+  if e.sound = 0 && recheck && (not replica) && (not raft) && Schema.has_rules e.working.schema then
+    e.notes <- e.notes @ [ "its derived facts were written by another version of the engine: they are derived again from what is told, in the background" ];
   (* the writer and the syncer in a writers' domain (Writers.run): they never wait for the runtime lock of the clients *)
   l.joins <- Some (Writers.run [ writer l; syncer l ]);
   l
@@ -2199,7 +2307,7 @@ let call l make =
   let r = request ([], 0, "") in
   let r = make r in
   match r with
-  | Write q | Snapshot q | Apply (q, _) ->
+  | Write q | Recheck q | Snapshot q | Apply (q, _) ->
     if not (submit l r) then Error Closed
     else begin
       Mutex.lock q.rm;
@@ -2210,6 +2318,14 @@ let call l make =
   | Wake | Tidy | Stop -> Ok { group = 0; things = [] }
 
 let write l ops by why = call l (fun r -> Write { r with w = (ops, by, why) })
+
+(* the database took groups of a peer whose engine may derive otherwise: its derived facts are checked again, by this
+   server once it writes (promoted, or elected) *)
+let unsound l = if l.e.sound <> 0 then (sound_from l.e 0; l.checking <- false)
+
+(* every derived fact again, from what is told: the group that holds what was corrected, or the newest one when nothing
+   was *)
+let recheck l = call l (fun r -> Recheck { r with w = ([], 0, recheck_why); recheck = true })
 
 (* a tick of the server's clock (every second): the writer merges a tier of runs if no group came since the last one *)
 let tidy l = ignore (submit l Tidy)
@@ -2222,6 +2338,13 @@ let promote l =
   l.replica <- false;
   Mutex.unlock l.m
 let snapshot_live l = call l (fun r -> Snapshot r)
+
+(* The check of a database another version of the engine wrote, waited for if it is due or under way: a program that
+   opens a database, reads it and closes it at once would stop it each time, and the database would never be corrected.
+   A server stops without it, and starts it again. *)
+let settle l =
+  let due () = l.e.sound = 0 && l.e.stopped = None && (not l.replica) && not l.raft in
+  while due () && ((not l.checking) || l.change <> None || l.waiting <> [] || l.held <> None) do Thread.delay 0.001 done
 
 let stop l =
   if submit l Stop then Option.iter (fun join -> join ()) l.joins;

@@ -68,7 +68,7 @@ type t = {
   hidden : (int, unit) Hashtbl.t;  (* the things left out, with the expressions that go with them *)
   stripped : (int * int, int) Hashtbl.t;  (* a named thing whose definition (0) or list (its property) is taken away: in which round *)
   roles : role array;
-  names : bool array;  (* the properties whose facts name their thing (rdf/iri apart) *)
+  names : bool array;  (* the properties whose facts, as told, name their thing *)
   iri : int;
   expressions : int list;  (* the properties of [Expression] *)
   raw : bool;  (* the database holds OWL's RDF form *)
@@ -96,10 +96,12 @@ let hide t e =
     t.frontier <- e :: t.frontier
   end
 
-(* has a thing a fact that names it: one outside OWL's vocabulary and the RDF loader's own properties *)
+(* has a thing a fact that names it: one a program wrote, outside OWL's vocabulary, the RDF loader's own properties and
+   those marked as naming nothing; what a rule gives says nothing of whether a thing is a node *)
 let named t (v : Store.view) e =
   let r = ref false in
-  Store.iter_facts v e (fun p w -> if p = t.iri then (if El_hook.iri_names v w then r := true) else if t.names.(p) then r := true);
+  Store.iter_facts v e (fun p w ->
+      if (not !r) && t.names.(p) && (p <> t.iri || El_hook.iri_names v w) && Store.state v e p w = 1 then r := true);
   !r
 
 (* the asserted values of thing [e]'s property [p] taken away *)
@@ -216,10 +218,11 @@ let plan ?(cap = max_int) ?(outside = []) ?(may = fun _ -> true) (v : Store.view
           | Ok r -> List.iter (fun (q : Query.pattern) -> if Rules.is_every q.p && roles.(Rules.every_of q.p) = Plain then roles.(Rules.every_of q.p) <- Whole) r.where
           | Error _ -> ())
         (Schema.rules v.schema);
+      let unnamed = El_hook.unnamed v in
       let names =
         Array.init n (fun p ->
             let s = name p in
-            not (Schema.is_system p || String.starts_with ~prefix:"owl/" s || List.mem s El_hook.outputs || El_hook.loader_property s))
+            not (Schema.is_system p || List.mem p unnamed || String.starts_with ~prefix:"owl/" s || List.mem s El_hook.outputs || El_hook.loader_property s))
       in
       let t =
         { orig = v; cap; may; outside = Hashtbl.create 8; hidden = Hashtbl.create 64; stripped = Hashtbl.create 8; roles; names;
@@ -277,4 +280,4 @@ let apply t ~time : (Store.view * int, error) result =
           | Ok () -> go v' n
           | Error e -> Error e))
   in
-  go t.orig 0
+  go { t.orig with part = max 1 t.orig.part } 0

@@ -894,6 +894,10 @@ let serve_stream t name (l : Replica.link) (hello : Codec.reader) =
          | kind, _, r when kind = Replica.k_msg ->
            let m, data = get_msg r in
            if r.pos <> r.stop then raise Codec.Short;
+           (* a leader whose engine is from before protocol 8: what it derived is checked again here, once this server leads *)
+           (match m with
+            | (Append { terms; _ } | Entries { terms; _ }) when l.pv < 8 && terms <> [||] -> List.iter (fun d -> Engine.unsound d.live) (Atomic.get t.db_list)
+            | _ -> ());
            let terms = match m with Append x -> x.terms | Entries x -> x.terms | _ -> [||] in
            Mutex.protect t.m (fun () -> Raft.receive t.core (now ()) k m; run ~msg:(terms, data) t)
          | _ -> raise (Replica.Broken "a frame that is not a Raft message")
@@ -1285,6 +1289,8 @@ let files_erase t name domain =
           while Atomic.get t.applied < i && t.failed = None && not (Atomic.get t.stopping) do Condition.wait t.wc t.m done);
       if Atomic.get t.applied >= i then Ok () else Error ("no_leader", "the server stops: the erasure is committed, applied at its next start"))
 
+let leads_now t = Mutex.protect t.m (fun () -> t.core.role = Raft.Leader && ready_locked t)
+
 (* ---- the databases added and dropped (entries of kind 5) ---- *)
 
 (* a database of this cluster opened here (the apply thread, at a catalog entry): its frames are applied from here on,
@@ -1292,6 +1298,7 @@ let files_erase t name domain =
 let add_db t (d : db) =
   Hashtbl.replace t.dbs d.id d;
   d.live.propose <- propose t d.id;
+  d.live.leads <- (fun () -> leads_now t);
   Atomic.set t.db_list (List.filter (fun x -> x.id <> d.id) (Atomic.get t.db_list) @ [ d ])
 
 let remove_db t id =
@@ -1420,7 +1427,7 @@ let create ?(retired = []) (cfg : Config.t) (o : opened) (dbs : db list) =
       seqs = Hashtbl.create 4; redo = []; stable = Atomic.make 0;
       fetching = Atomic.make false; fetch_after = 0.; fetch_wait = 0.; fetch_note = ""; files_note = "" }
   in
-  List.iter (fun d -> Hashtbl.replace t.dbs d.id d; d.live.propose <- propose t d.id) dbs;
+  List.iter (fun d -> Hashtbl.replace t.dbs d.id d; d.live.propose <- propose t d.id; d.live.leads <- (fun () -> leads_now t)) dbs;
   (* entries the recovery copied into the journals (up to the hint) are applied; the rest waits for the commit *)
   Atomic.set t.applied (max (core.start - 1) (min core.commit (Raftlog.next o.rlog - 1)));
   let applied = Atomic.get t.applied in
@@ -1486,7 +1493,6 @@ let promote_loop t () =
       | Error (_, m) -> log "Raft: %s caught up, its promotion is put off: %s" name m)
   done
 
-let leads_now t = Mutex.protect t.m (fun () -> t.core.role = Raft.Leader && ready_locked t)
 
 (* the server at [address] (its peer port) joins as a learner, promoted by itself once it caught up: Ok once the
    change is committed. Its name is its certificate's; it must speak peer protocol 7 and wait to join (cepheus

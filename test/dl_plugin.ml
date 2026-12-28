@@ -89,7 +89,7 @@ let message = function Ok _ -> "ok" | Error e -> Cepheus.message e
 (* ---- the cases run in a copy of this program ---- *)
 
 (* the program's globals map (src/plugin.ml), for the CRC of an interface the plugin was compiled against *)
-type global = { gname : string; crc_intf : string option; crc_impl : string option; syms : string list }
+type global = { gname : string; crc_intf : string option; crc_impl : string option; syms : string list } [@@warning "-69"]  (* the runtime's own record *)
 
 external getmap : unit -> global list = "caml_natdynlink_getmap"
 

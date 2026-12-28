@@ -11,6 +11,8 @@
    The server, killed, is started again at once: its writers' library sends their unanswered writes again.
    Also: a restore killed (kill -9) leaves the folder it was to make absent, and the next restore removes what it
    left; a restore into the database of a running server is refused, as is a second backup into the same folder.
+   And `cepheus derive` on a database whose derived facts are wrong, as an older engine could leave them: found with
+   --check, corrected, right after, also in a copy of it and once served.
 
      server_backup.exe DIR *)
 
@@ -88,6 +90,53 @@ let opened dir =
     r
 
 let has_int f v = C.F.exists (fun (_, _, x) -> x = Value.Int v) f
+
+(* a rule's facts made wrong in a closed database: one taken away, one no rule gives, as an engine that derives wrongly
+   leaves them (derived changes alone, taken as a replica takes its primary's), and no stamp *)
+let derive dir =
+  let d = dir // "derive" in
+  let db = match open_ d with Ok db -> db | Error e -> failwith (message e) in
+  let get = function Ok x -> x | Error e -> failwith (message e) in
+  let a, b = match get (declare db [ prop ~many:true "a" Tlink; prop ~many:true "b" Tlink ]) with [ a; b ] -> a, b | _ -> failwith "declare" in
+  let r = get (write db [ Add (-1, a, Link (-2)); Add (-2, a, Link (-3)) ]) in
+  let t i = thing r (-i) in
+  let q e p v = { e; p; v } in
+  ignore (get (define db [ { name = "r"; vars = 2; where = [ q (Var 0) a (Var 1) ]; ranges = []; head = Give (q (Var 0) b (Var 1)) } ]));
+  let facts () = match open_ d with Ok db -> let v = view db in let l = List.map (fun (x, y) -> Store.state v x b y) [ t 1, t 2; t 2, t 3; t 1, t 3 ] in close db; l | Error e -> failwith (message e) in
+  let g = group (view db) in
+  close db;
+  let right = facts () in
+  C.check (List.nth right 0 = 2 && List.nth right 2 = 0) "a rule's facts";
+  let spoil () =
+    let e = match Engine.open_ Disk.real d with Ok e -> e | Error e -> failwith (Engine.message e) in
+    let n = e.working.group + 1 in
+    let changes = [| { Group.kind = Underived; e = t 1; p = b; v = Value.Link (t 2) }; { Group.kind = Derived; e = t 1; p = b; v = Value.Link (t 3) } |] in
+    let buf = Buffer.create 64 in
+    Group.encode buf { Group.n; time = 0; by = 0; why = ""; first_new = e.working.next_e; count_new = 0; changes };
+    let l = Engine.start ~replica:true e in
+    (match Engine.call l (fun q -> Apply (q, { first = n; count = 1; body = Buffer.to_bytes buf; len = Buffer.length buf })) with Ok _ -> () | Error e -> failwith (Engine.message e));
+    Engine.stop l;
+    Sys.remove (Derived.file d)
+  in
+  spoil ();
+  let says args code words =
+    let c, out = run args in
+    C.check (c = code && C.contains out words) "cepheus %s: %d, %S wanted (%d: %s)" (String.concat " " args) code words c (String.concat " | " (lines out))
+  in
+  says [ "verify"; d ] 0 "derived facts: another version of the engine wrote them";
+  says [ "derive"; d; "--check" ] 1 "1 derived facts without a proof, 1 missing";
+  says [ "derive"; d; "--check" ] 1 "1 derived facts without a proof, 1 missing";
+  says [ "derive"; d ] 0 "1 derived facts without a proof, 1 missing: corrected at group";
+  says [ "derive"; d ] 0 "every derived fact is right";
+  says [ "verify"; d ] 0 "derived facts: this engine's, from group";
+  C.check (facts () = right) "corrected: the rule's facts, no other";
+  says [ "derive"; dir // "nothing" ] 2 "holds no database";
+  (* a copy cut before the correction holds the facts as they were then: corrected once it is opened *)
+  says [ "restore"; d; dir // "cut"; "--to-group"; string_of_int (g + 1) ] 0 "";
+  says [ "derive"; dir // "cut"; "--check" ] 1 "1 derived facts without a proof, 1 missing";
+  spoil ();
+  (* opened by a program: corrected by itself *)
+  C.check (facts () |> fun _ -> facts () = right) "an open corrects them"
 
 let () =
   let dir = match Sys.argv with [| _; d |] -> d | _ -> prerr_endline "server_backup.exe DIR"; exit 2 in
@@ -230,5 +279,6 @@ let () =
   List.iter (fun d -> List.iter (fun n -> try Sys.remove (Follow.page_of_dir (d // n)) with Sys_error _ | Journal.Damaged _ -> ()) [ "main"; "side" ]) [ data ];
   let acked_total = Array.fold_left (fun a l -> a + List.length l) 0 acked in
   Printf.printf "server backup: %d writes acknowledged, a backup while writing, one killed, the server killed, restored whole and to a group\n%!" acked_total;
+  derive dir;
   C.rmrf dir;
   C.finish "server backup"

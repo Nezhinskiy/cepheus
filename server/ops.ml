@@ -223,6 +223,10 @@ let verify dir =
     | _ -> r
   in
   print_report r;
+  (match Derived.sound (Derived.read Disk.read_only dir) ~clean:(st = Closed) ~group:(if st = Open then max_int else r.group) with
+   | 0 when st = Open -> say "derived facts: another version of the engine wrote them; the program that holds the database derives them again"
+   | 0 -> say "derived facts: another version of the engine wrote them; the next open derives them again, or cepheus derive %s" dir
+   | s -> say "derived facts: this engine's, from group %d on" s);
   match r.damages with
   | [] -> say "%s: whole, at group %d (%s)" dir r.group (since t0); exit_ok
   | l -> say "%s: %d damaged (%s)" dir (List.length l) (since t0); exit_damage
@@ -489,6 +493,7 @@ let backup (cfg : Config.t) dest =
           (* the copy is marked closed, so read as every byte checks: a trailer the Crash rule kept is written again
              first, as the next open would *)
           Option.iter (fun (s, p) -> Journal.rebuild_trailer Disk.real (out // "journal") s p; say "%s: note: journal/%s: the trailer at offset %d written again from its header in the copy" db (Journal.segment_name s) p) r.kept_trailer;
+          Derived.copy Disk.read_only src out ~clean:(st = Closed) ~group:r.group;
           mark_closed out;
           say "%s: group %d, %s (journal %s, runs %s%s), %s%s" db r.group (mb (c.journal + c.runs_ + c.vault)) (mb c.journal) (mb c.runs_)
             (if c.vault > 0 then ", vault " ^ mb c.vault else "") (since t1)
@@ -635,11 +640,15 @@ let restore ?(target = End) ~replace src dst =
      | None -> ());
     (* the database opened: its runs checked, the groups after the newest one replayed and checked *)
     let reached, notes =
-      match Cepheus.open_ db with
-      | Error e -> raise (Journal.Damaged (Cepheus.message e))
+      let derived = Derived.copy Disk.read_only src db ~clean:(Sys.file_exists (src // "closed")) in
+      (match n with Some n -> derived ~group:n | None -> (match Derived.read Disk.read_only src with Some s when s.at >= 0 -> derived ~group:s.at | _ -> ()));
+      (* the engine alone, without its writer: nothing is written after the group asked for (a database whose derived
+         facts are another engine's has them derived again when it is opened to serve) *)
+      match Engine.open_ Disk.real db with
+      | Error e -> raise (Journal.Damaged (Engine.message e))
       | Ok d ->
-        let g = Cepheus.group (Cepheus.view d) and notes = Cepheus.notes d in
-        Cepheus.close d;
+        let g = d.working.group and notes = d.notes in
+        Engine.close d;
         g, notes
     in
     (match n with Some n when reached <> n -> refuse "the restored database opened at group %d, not %d" reached n | _ -> ());

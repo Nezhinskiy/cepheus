@@ -1504,6 +1504,29 @@ let steps_ops (v : Store.view) n =
       if !at >= 0 && Formula_clock.steps v = n then Ok []
       else Ok (decl @ [ Add ((if !at >= 0 then !at else (Formula_clock.read v).thing), p, Value.Int n) ]))
 
+(* The operations that mark the properties [ps] as naming nothing ([on]; else take their marks back): a fact a program
+   wrote about a thing names it, for the reasoner and for a view without some things, unless its property is marked.
+   [had]: the marks there are, (thing, property): one thing holds them, made with the first. *)
+let unnamed_ops ~q ~had ~on ps =
+  let ps = List.sort_uniq compare ps in
+  if on then begin
+    let x = match List.sort compare had with (x, _) :: _ -> x | [] -> -1 in
+    List.filter_map (fun p -> if List.exists (fun (_, p') -> p' = p) had then None else Some (Add (x, q, Value.Link p))) ps
+  end
+  else List.filter_map (fun (x, p) -> if List.mem p ps then Some (Retract (x, q, Value.Link p)) else None) had
+
+(* the same on a view, the marks' property declared in the group on its first use *)
+let unnamed (v : Store.view) ~on ps =
+  match List.find_opt (fun p -> Schema.is_system p || Schema.find v.schema p = None) ps with
+  | Some p -> Error (Printf.sprintf "%d is no property a program declared" p)
+  | None -> (
+    match declare v [ Schema.unnamed_prop ] with
+    | Error m -> Error m
+    | Ok (ids, decl) -> (
+      let q = List.hd ids and had = ref [] in
+      if Schema.by_name v.schema Schema.unnamed_prop.name <> None then Store.iter_prop v q (fun x p -> had := (x, p) :: !had);
+      match unnamed_ops ~q ~had:!had ~on ps with [] -> Ok [] | ops -> Ok ((if !had = [] then decl else []) @ ops)))
+
 (* does a rule of the view call TODAY: by rule set (Schema.rules_key, a number no other rule set of the process has),
    read again when the rules change; the table emptied past 256 rule sets *)
 let today_rules : (int, bool) Hashtbl.t = Hashtbl.create 8

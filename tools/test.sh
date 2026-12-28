@@ -1,6 +1,7 @@
 #!/bin/sh
 # Every test: unit and property tests, the rules' property tests (G17, G18, G20), the formula language's cases, rules
-# with expressions and Over against a model (EXPR_SEEDS seeds, 300), the history's past views, groups, revert and
+# with expressions and Over against a model (EXPR_SEEDS seeds, 300), groups of rules and facts and views without some
+# things against an evaluator of its own (MODEL_SEEDS seeds, 200), the history's past views, groups, revert and
 # restore (HISTORY_SEEDS seeds, 20), the EL reasoner (its threats, an
 # ontology from Turtle, EL_SEEDS random sequences against a saturation from scratch, 2,000 by default, and EL_KILLS
 # kill -9 rounds during a classification, 5), the reasoner as a plugin (loaded at its first use, refused missing, not
@@ -85,6 +86,8 @@ step 1 env CEPHEUS_TMP="$tmp" $b/unit.exe
 # the writes beside a merge held at its file: large groups in order, long texts within their share of the memory
 step 1 env CEPHEUS_TMP="$tmp" $b/merging.exe
 step 1 $b/reasoning.exe
+# groups of rules and facts against an evaluator that shares nothing with the engine, and views without some things
+step 1 $b/model.exe "${MODEL_SEEDS:-200}"
 step 1 env CEPHEUS_TMP="$tmp" $b/rulechange.exe "${CHANGE_KILLS:-10}"
 # formulas: the language's cases (OpenFormula's and Excel's), rules with expressions and Over against a model, and
 # the history's past views, groups, revert and restore against the journal's states

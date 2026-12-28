@@ -12,6 +12,7 @@ module Regex = Regex
 module Utf8 = Utf8
 module Plugin = Plugin
 module Engine = Engine
+module Derived = Derived
 module Group = Group
 module Pack = Pack
 module Pages = Pages
@@ -60,7 +61,7 @@ type view = Store.view
 let open_on disk dir = Result.map (fun e -> Durable (Engine.start e)) (Engine.open_ disk dir)
 let open_ dir = open_on Disk.real dir
 let jump_next db n = match db with Durable l -> Engine.jump_next l n | Temporary _ -> ()
-let close = function Durable l -> Engine.stop l | Temporary _ -> ()
+let close = function Durable l -> Engine.settle l; Engine.stop l | Temporary _ -> ()
 let view = function Durable l -> Atomic.get l.e.published | Temporary f -> f.fv
 let group (v : view) = v.group
 let fork v = Temporary { fv = Store.fork v; fm = Mutex.create (); past = History.kept_from v.group }

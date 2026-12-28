@@ -39,6 +39,8 @@
      cepheus sparql DIR QUERY | --update U        a SPARQL 1.1 query or update on a database's directory
                                                   (sparql/plugin/sparql_cmd.ml)
      cepheus verify DIR                           a database's files checked, nothing changed; each damage named
+     cepheus derive DIR [--check]                 the rules' derived facts derived again from what is told, and
+                                                  what differs corrected
      cepheus widen DIR                            a database no server holds switched to the wide thing numbers
                                                   (past 2^31 - 1) ahead of the need; a binary from before then
                                                   refuses it
@@ -67,6 +69,7 @@ let usage () =
     \       cepheus load DIR FILE... | cepheus dump DIR (RDF: cepheus load --help)\n\
     \       cepheus sparql DIR QUERY | cepheus sparql DIR --update UPDATE (cepheus sparql --help)\n\
     \       cepheus erase DIR THING KIND [--why TEXT] | cepheus compact DIR (cepheus erase --help)\n\
+    \       cepheus derive DIR [--check]\n\
     \       cepheus widen DIR\n\
     \       cepheus migrate DIR rename|retype|drop|alter ... (cepheus migrate --help)\n\
     \       cepheus verify DIR\n\
@@ -502,6 +505,50 @@ let local cmd rest =
     Printf.printf "%s compacted\n" dir
   | _ -> prerr_string erase_help; exit 2
 
+(* ---- cepheus derive: the rules' derived facts against what is told (Reason.recheck), on a database no server holds ---- *)
+
+let derive_help =
+  "usage: cepheus derive DIR [--check]\n\n\
+   Derives every fact of the database's rules (the reasoner's too) again from the facts told, as their Define would,\n\
+   compares with the derived facts it holds, and writes the difference in one group. A database another version of\n\
+   the engine wrote needs no command: its next open does the same in the background; this one says what it found, and\n\
+   may be run at any time. --check: says it, and writes nothing.\n\n\
+   Exit status: 0 every derived fact is right (now); 1 with --check, some are wrong; 2 refused or failed.\n"
+
+let derive rest =
+  let check = List.mem "--check" rest in
+  let fail fmt = Printf.ksprintf (fun m -> prerr_endline ("cepheus: " ^ m); exit 2) fmt in
+  match List.filter (fun x -> x <> "--check") rest with
+  | [ ("--help" | "-h") ] -> print_string derive_help
+  | [ dir ] when dir <> "" && dir.[0] <> '-' -> (
+    if not (Sys.file_exists (Filename.concat dir "cepheus")) then fail "%s holds no database" dir;
+    match Cepheus.Engine.open_ Cepheus.Disk.real dir with
+    | Error e -> fail "%s: %s" dir (Cepheus.Engine.message e)
+    | Ok e -> (
+      match Cepheus.Reason.recheck e.working with
+      | exception (Cepheus.Reason.Refused m | Cepheus.Unreadable m) ->
+        Cepheus.Engine.close e;
+        fail "%s: its rules refuse what is told, nothing was changed: %s" dir m
+      | _, [||] ->
+        Cepheus.Engine.sound_from e e.working.group;
+        Cepheus.Engine.close e;
+        Printf.printf "%s: every derived fact is right\n" dir
+      | _, cs ->
+        let gone = Array.fold_left (fun n (c : Cepheus.Group.change) -> if c.kind = Underived then n + 1 else n) 0 cs in
+        let found = Printf.sprintf "%d derived facts without a proof, %d missing" gone (Array.length cs - gone) in
+        if check then begin
+          Cepheus.Engine.close e;
+          Printf.printf "%s: %s\n" dir found;
+          exit 1
+        end;
+        let l = Cepheus.Engine.start ~recheck:false e in
+        let r = Cepheus.Engine.recheck l in
+        Cepheus.Engine.stop l;
+        match r with
+        | Ok r -> Printf.printf "%s: %s: corrected at group %d\n" dir found r.group
+        | Error e -> fail "%s: %s" dir (Cepheus.Engine.message e)))
+  | _ -> prerr_string derive_help; exit 2
+
 (* ---- cepheus widen: a database switched to the wide thing numbers (Engine.widen_dir), on a database no server holds.
    A database switches by itself when a group passes 2^31 - 1; the command makes the switch at a time of the
    operator's choosing (it is one way: a binary from before the wide numbers refuses the database from then on) ---- *)
@@ -665,6 +712,7 @@ let () =
   match Array.to_list Sys.argv with
   | _ :: (("erase" | "compact") as cmd) :: rest -> local cmd rest
   | [ _; "widen"; dir ] -> widen dir
+  | _ :: "derive" :: rest -> derive rest
   | _ :: "migrate" :: rest -> migrate_cmd rest
   | _ :: ("import" | "export" as cmd) :: rest -> Transfer_cmd.main cmd rest
   | _ :: ("load" | "dump" as cmd) :: rest -> Rdf_cmd.main cmd rest

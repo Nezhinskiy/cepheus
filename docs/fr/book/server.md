@@ -1157,7 +1157,10 @@ le flux (`Erased`) : la clé de son domaine y est détruite aussi. Un `Erase` d'
 rétention](#effacement-et-rétention)) la détruit quand la replica applique le groupe, et un fichier dont un `Erase` de
 la même frame efface le propriétaire (ou le fichier lui-même) n'est pas tiré du tout ; un fichier dont le primary a déjà
 effacé le propriétaire (sa clé y est un effacement) non plus : ses records ne sont jamais copiés. Un primary du protocole des peers 3 (une version plus
-ancienne, pendant une mise à jour) n'envoie pas de fichiers : la replica le dit une fois dans son log.
+ancienne, pendant une mise à jour) n'envoie pas de fichiers : la replica le dit une fois dans son log. Les
+groupes qui viennent d'un serveur du protocole des peers 7 ou plus ancien portent des faits qu'un moteur plus ancien a
+dérivés : le serveur qui les prend [les vérifie](operations.md#les-faits-dérivés-dun-moteur-plus-ancien) dès qu'il prend
+lui-même les écritures.
 
 ### Ce que sert une replica
 

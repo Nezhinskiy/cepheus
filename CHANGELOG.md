@@ -28,13 +28,26 @@ For Celestial's knowledge tool:
 - `Suppose(db, without = things)`: a view in which nothing is said of these things; `outside = [fields]` keeps the links
   that hold the numbers of another database's things.
 - The EL reasoner reads an individual whose type is an intersection or `owl:Nothing`, which it refused or passed over. A
-  database that already holds one of type `owl:Nothing` is found inconsistent at its next write.
-- Four wrong results of the rules are fixed: a group that removed a rule and facts it read left what the rule had given;
-  removing the last rule that makes things the same left them merged; a retraction beside a key or a functional
-  property (`owl/prp-key`, `owl/prp-fp`…) could take away derived facts that still had a proof; and one that took a
-  class of same things apart could leave a fact between it and another class unread by the rules. A database written
-  before may hold such facts, or miss some, and stays so until its rules are all removed and defined again:
-  `Undefine(names, db)` then `Define(rules, db)`.
+  database that already holds one of type `owl:Nothing` is found inconsistent once its facts are
+  checked (below).
+- The facts the rules give are, after every group, exactly what they give from what is told. Before, a group that
+  removed a rule, took a class of same things apart (a retraction beside a key or a functional property) or removed the
+  last rule that makes things the same could leave facts without a proof, or miss some; and a value written over one
+  that a rule still gave left a property of one value with two. After such a removal the facts that depend on it are now
+  derived again, instead of retracted one by one.
+- A database whose derived facts an engine before this one wrote is checked by itself at its first open, beside the
+  reads and the writes: they are derived again from what is told, and what was wrong is corrected in one group. It
+  serves meanwhile, and `Cepheus.notes` and the server's log say what was corrected. `cepheus derive DIR [--check]` does
+  it by hand, `cepheus verify` says which engine's facts a database holds. An older engine opens such a database as
+  before.
+- A rule that names a thing the same as another, as a class of several, is refused where it is defined: it was taken,
+  and a later write or view was refused for it.
+- What names a class expression is a fact a program wrote about it, never one a rule gives: a rule that marked every
+  class made the expressions named classes. `Unnamed(fields, db)`: the facts of these fields name nothing.
+- A view of `Suppose` is no longer refused when, without some things, a rule gives a property of one value a second one:
+  the written value stays, and the rules give none there.
+- `Suppose` on a view of `Suppose` or `At`, at a server as on a fork. A fork refuses what a server refuses on a view,
+  with the same error: `Declare`, `Locale`, `FormulaSteps`, `Groups`, `History`, `At`, `Revert`, `Restore`, `Fork`.
 - `Why(fact, db)`: the proof of a fact, from a fork or a server (protocol 16); what a token may not read comes back
   hidden.
 - Expressions: an OpenFormula evaluator with typed errors, exact money, dates, arrays, `LET` and `LAMBDA` (plugin

@@ -619,6 +619,31 @@ let random_sequences ?(upper = false) ?(mixed = false) ?(first = 1) seeds =
 
 (* ---- threats ---- *)
 
+(* An ontology past OWL 2 EL's restriction on ranges and chains (a chain into a property with a range), where the
+   saturation is not complete: the types of an individual do not depend on the expressions the other individuals'
+   types happen to name (el random seed 511, mixed). *)
+let past_the_profile () =
+  let types beside =
+    let db = fork empty in
+    let d = ok (Dl.setup db) in
+    let o = d.owl in
+    let[@warning "-8"] [ name; r; s; t ] = ok (declare db [ prop "t/name" Ttext; prop ~many:true "t/r" Tlink; prop ~many:true "t/s" Tlink; prop ~many:true "t/t" Tlink ]) in
+    let n = ok (write db (List.init 7 (fun i -> Add (-(i + 1), name, Text (string_of_int i))))) in
+    let a = thing n (-1) and b = thing n (-2) and c = thing n (-3) and x = thing n (-4) and y = thing n (-5) and z = thing n (-6) in
+    let some i p k = [ Add (i, o.on_property, Link p); Add (i, o.some_values_from, Link k) ] in
+    let chain i sup p q = [ Add (i, o.chain_of, Link sup); Add (i, o.first, Link p); Add (i, o.second, Link q) ] in
+    ignore
+      (ok (write db
+             (some (-1) s a @ [ Add (-1, o.sub_class_of, Link a); Add (c, o.sub_class_of, Link (-1)) ]
+              @ some (-2) t b @ [ Add (x, o.type_, Link (-2)); Add (y, r, Link x) ]
+              @ [ Add (-3, o.property, Link t); Add (-3, o.range, Link c) ]
+              @ chain (-4) s t s @ chain (-5) t r s
+              @ if beside then some (-6) t a @ [ Add (z, o.type_, Link (-6)) ] else [])));
+    ignore (ok (define db [ Dl.el d ]));
+    values (view db) y d.type_
+  in
+  C.check (types true = types false) "past OWL 2 EL's profile, an individual's types change with an expression another one names"
+
 (* a tree of classes, [n] of them, each below its parent (n / 2): its classification has about n log n facts *)
 let tree db (d : Dl.t) n =
   let[@warning "-8"] [ name ] = ok (declare db [ prop "t/name" Ttext ]) in
@@ -717,6 +742,7 @@ let kills rounds =
   C.rmrf dir
 
 let () =
+  past_the_profile ();
   (match Sys.argv with [| _; "--child"; d |] -> child d; exit 0 | _ -> ());
   section "el: classification in a fork, an axiom retracted and written again";
   let e = classification () in
@@ -761,6 +787,9 @@ let () =
   section (Printf.sprintf "el: random axioms and an upper rule against from-scratch, %d seeds" seeds);
   (match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ~upper:true ~first:(int_of_string k) (int_of_string k) | None -> random_sequences ~upper:true seeds);
   section (Printf.sprintf "el: the reasoner turned on and off beside facts, %d seeds" seeds);
-  random_sequences ~mixed:true seeds;
-  random_sequences ~mixed:true ~upper:true seeds;
+  let mixed ?upper () =
+    match Sys.getenv_opt "EL_SEED" with Some k -> random_sequences ?upper ~mixed:true ~first:(int_of_string k) (int_of_string k) | None -> random_sequences ?upper ~mixed:true seeds
+  in
+  mixed ();
+  mixed ~upper:true ();
   C.finish "el"

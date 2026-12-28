@@ -30,6 +30,10 @@ let first_thing = 65536
 let today_name = "cepheus/today"
 let locale_name = "cepheus/locale"
 let steps_name = "cepheus/steps"  (* the steps a formula may take (cepheus.FormulaSteps), a fact of the clock too *)
+
+(* The properties whose facts name nothing (cepheus.Unnamed): facts [x cepheus/unnamed p], an ordinary property too,
+   declared on its first use. A fact a program wrote names its thing (El_hook, Without) unless its property is one *)
+let unnamed_prop = { name = "cepheus/unnamed"; typ = Value.Tlink; many = true; unique = false }
 let clock_names = [ today_name; locale_name; steps_name ]
 let today_prop = { name = today_name; typ = Value.Tdate; many = false; unique = false }
 let locale_prop = { name = locale_name; typ = Value.Ttext; many = false; unique = false }

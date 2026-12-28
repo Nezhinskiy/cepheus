@@ -9,6 +9,7 @@ verification, memory and disk space, import and export, and the tools of the rep
 DIR/cepheus                       the database's id (16 random bytes) and format, written once, atomically, with a CRC
 DIR/lock                          held (lockf) while the database is open: one process at a time
 DIR/closed                        left by a clean close (everything durable), removed by the next open
+DIR/derived                       which engine's rules gave the derived facts, and from which group on
 DIR/shared                        the database is opened by a server, whose commit buffer forces its journal
 DIR/journal/NNNNNNNNNNNNNNNNNNNN.seg   segments named by their first group, 64 MB each, only appended to
 DIR/snapshots/LO-HI.run           the runs (levels of the LSM tree): the changes of groups LO+1..HI on top of the
@@ -16,6 +17,9 @@ DIR/snapshots/LO-HI.run           the runs (levels of the LSM tree): the changes
                                   nothing else is kept (the journal rebuilds any run)
 DIR/snapshots/LO-HI.run.tmp       a merge being written (removed at open if a crash interrupted it)
 ```
+
+`derived` is made by an open, and is no part of the data: a database without it is whole
+([derived facts of an older engine](#derived-facts-of-an-older-engine)).
 
 The journal is the truth: runs are caches that can always be rebuilt. Byte layouts. Every file
 is made 0600 and every folder 0700, whatever the process's umask: they hold the facts in the clear (`Disk.real`).
@@ -223,6 +227,39 @@ refused: start its server and stop it first. Exit status 0: whole (the last line
 each copy) and now and then on the live databases: it is the only check that reads the old segments and every page,
 which an open does not read when runs cover them. Inside the engine, `Cepheus.verify` reads every frame of a closed
 database's journal and returns the number of groups or `Damaged`; the tests run it.
+
+`verify` also says which engine's derived facts the database holds (`derived facts: this engine's, from group 18 on`).
+
+## Derived facts of an older engine
+
+A database keeps the facts its rules gave: in its runs, and in its journal beside the writes. So a version of the
+engine that derives them wrongly in some case leaves wrong facts there, and an upgrade alone does not put them right.
+`DIR/derived` says which engine's facts a database holds. When it is another's, or the file is missing, the database is
+checked by itself: its derived facts are all made again from what is told, beside the reads and the writes, and compared
+with those it holds.
+
+- **Nothing to do, and nothing stops**: the database serves meanwhile, with the facts it had, and a group installs the
+  difference at once, so a reader sees the old facts or the right ones, never half of them. A group with no difference is
+  not written.
+- **What was wrong is said**: `Cepheus.notes`, and a line of the server's log, `4 derived facts another version of the
+  engine had written wrongly were corrected at group 22`.
+- **Once**: the next opens find the file. It costs what defining all the rules costs, and the memory for it.
+- **In a cluster** the server that takes the writes does it, and the others get the group. A replica that is promoted, or
+  a follower that becomes the leader, checks once more.
+- **A program** that opens a database and closes it at once waits for it in its first `Cepheus.close`. A server that
+  stops does not wait, and begins again at its next start.
+- **Refused**: when the rules refuse what is told (a constraint broken, two values of a property of one value, a plugin
+  that is missing), the facts stay as they are, and a note says so at each open.
+
+```sh
+cepheus derive DIR --check     # exit status 0: every derived fact is right; 1: some are not; 2: refused
+cepheus derive DIR             # corrects them, in one group
+```
+
+Both work on a database that no server holds. An older engine opens such a database as it always did, and knows nothing
+of the file; what it writes is seen by the next open of this one, by the group it closed at, and checked. One case is not
+seen: a server or a program of this engine that died, then an older engine that opened the database and died too. After
+that, run `cepheus derive DIR`.
 
 ## Memory
 
@@ -509,6 +546,7 @@ own process: a database a server holds is busy. The mapping, the options, the li
 | `dune build`, `dune test` | builds; runs the unit and property tests, the exhaustive enumeration, 200 seeds of the simulation, and every example of the documentation | [testing](testing.md) |
 | `tools/test.sh` | every test in the release build, the slow ones too: `CEPHEUS_TMP` (scratch directory), `SEEDS` (300), `KILLS` (20), `BANK_SECONDS` (2), `SEAT_KILLS` (20), `SERVER_SEEDS` (200), `SERVER_KILLS` (20) | [testing](testing.md) |
 | `tools/tlc.sh` | model-checks `spec/Journal.tla`, `spec/Merge.tla` and `spec/Seats.tla` with TLC, and checks that the naive sale breaks an invariant; `TLA2TOOLS` names `tla2tools.jar` | testing |
+| `cepheus derive DIR [--check]` | makes the derived facts again from what is told, and corrects them | [above](#derived-facts-of-an-older-engine) |
 | `cepheus` (`bin/main.exe`) | the server and its commands: `serve`, `stop`, `status`, `token add/list/remove`, `cluster init/cert`, `db add/drop/list` | [server](server.md#commands) |
 | `sbench.exe` | the server's benchmarks: `ping`, `get`, `clients`, `write`, `q`, `hs`, `check` | server |
 | `bench/transfer.sh` | `cepheus import` and `export` beside PostgreSQL's `COPY` and SQLite's `.import` | [import and export](#memory-and-speed) |

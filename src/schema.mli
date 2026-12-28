@@ -77,6 +77,9 @@ val steps_name : string
     cepheus.FormulaSteps), {!Formula_hook.default_steps} without it. An ordinary property, declared on its first use. *)
 
 val clock_names : string list
+
+(** The property that marks the properties whose facts name nothing (cepheus.Unnamed): [x cepheus/unnamed p]. *)
+val unnamed_prop : prop
 (** What the formulas of a database read of it: {!today_name}, {!locale_name}, {!steps_name}. *)
 
 val today_prop : prop

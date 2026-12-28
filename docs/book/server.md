@@ -1040,7 +1040,9 @@ owner's erasure reaches the replica on the stream (`Erased`): its domain's key i
 of a thing ([erasure and retention](#erasure-and-retention)) destroys it when the replica applies the group, and a
 file whose owner (or the file itself) an `Erase` of the same frame erases is not pulled at all; nor is a file whose
 owner the primary erased already (its key is an erasure there): its records are never copied. A primary of
-peer protocol 3 (an older release, during an upgrade) sends no files: the replica says so in its log, once.
+peer protocol 3 (an older release, during an upgrade) sends no files: the replica says so in its log, once. Groups that
+come from a server of peer protocol 7 or older hold facts an older engine derived: the server that takes them
+[checks them](operations.md#derived-facts-of-an-older-engine) once it takes writes itself.
 
 ### What a replica serves
 

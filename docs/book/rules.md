@@ -495,12 +495,28 @@ vars 3; where [?0 18 ?1] [?2 ?1 ?3]; give [?2 19 ?0]        (a variable property
 So a rule is written in a group like any fact, the journal keeps every version of it, and a fork gets it with the
 rest. `define db rules` finds each rule by name and writes, in one group, the new rules and the changed ones;
 `undefine db names` removes rules. A group that defines a rule derives what the rule gives over the whole database;
-one that removes a rule retracts what only it derived (by B/F: each fact the rule gave is checked for another proof),
-both under a change's budget, in that group: a rule change takes effect at one group number, every view before it the
+one that removes a rule derives again the facts of the properties that depend on what it gave
+([below](#what-is-derived-again)), both under a change's budget, in that group: a rule change takes effect at one group number, every view before it the
 materialisation under the old rules, every view from it under the new (G19). In a database on the disk the change is
 computed beside the writer and installed as that group ([next section](#changes-of-the-rules-in-the-background)).
-The facts a removed rule gave are looked for in the view before the group, so a group may remove a rule and the facts it
-read together; when it removes the last rule, every derived fact goes.
+
+### What is derived again
+
+After every group the derived facts are the least model of what is told and of the rules, and nothing else. A group that
+adds facts, or retracts some, keeps to it by differences: semi-naive evaluation, and a search for another proof of each
+fact that may have lost one (B/F). Such a search trusts the facts it does not look at, which holds only while the rules
+and the classes of same things stay. So two events take another way:
+
+- **a rule removed or changed** (alone, or in a group with facts and other rules);
+- **a class of same things that may come apart**: a retraction that takes a fact an equality rested on.
+
+Then the properties that depend, through the old rules or the new, on what changed lose all their derived facts, and the
+rules that give them run on what is left, as rules just defined; with equality in the rules, that is every property the
+rules give. No derived fact is there at the start, so none is there at the end without a proof: it is DRed [Gupta 1993]
+(delete whatever may have lost its proof, then derive again) with everything that may be touched deleted. It costs what defining these rules costs, and in a
+database on the disk it runs beside the writer. Only the differences are in the group, so the journal, the replicas and
+the watches see what changed and no more. `test/model.ml` checks every group, and views, against an evaluator that shares
+no code with the engine.
 
 ## Changes of the rules in the background
 

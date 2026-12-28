@@ -10,6 +10,7 @@ dépôt.
 DIR/cepheus                       the database's id (16 random bytes) and format, written once, atomically, with a CRC
 DIR/lock                          held (lockf) while the database is open: one process at a time
 DIR/closed                        left by a clean close (everything durable), removed by the next open
+DIR/derived                       which engine's rules gave the derived facts, and from which group on
 DIR/shared                        the database is opened by a server, whose commit buffer forces its journal
 DIR/journal/NNNNNNNNNNNNNNNNNNNN.seg   segments named by their first group, 64 MB each, only appended to
 DIR/snapshots/LO-HI.run           the runs (levels of the LSM tree): the changes of groups LO+1..HI on top of the
@@ -17,6 +18,9 @@ DIR/snapshots/LO-HI.run           the runs (levels of the LSM tree): the changes
                                   nothing else is kept (the journal rebuilds any run)
 DIR/snapshots/LO-HI.run.tmp       a merge being written (removed at open if a crash interrupted it)
 ```
+
+`derived` est écrit par une ouverture et ne fait pas partie des données : une base sans lui est entière
+([les faits dérivés d'un moteur plus ancien](#les-faits-dérivés-dun-moteur-plus-ancien)).
 
 Le journal est la vérité : les runs sont des caches qu'on peut toujours reconstruire. La disposition des octets. Chaque fichier est créé en mode 0600 et chaque dossier en 0700, quel que soit l'umask du
 processus (le masque des droits qu'un processus retire aux fichiers qu'il crée) : ils tiennent les faits en clair
@@ -253,6 +257,41 @@ illisible, ou refusée. Lancez-le sur les sauvegardes (`cepheus backup` le lance
 sur les bases en service : c'est la seule vérification qui lit les anciens segments et chaque page, qu'une ouverture
 ne lit pas quand des runs les couvrent. Dans le moteur, `Cepheus.verify` lit chaque frame du journal d'une base fermée
 et renvoie le nombre de groupes ou `Damaged` ; les tests le lancent.
+
+`verify` dit aussi de quel moteur viennent les faits dérivés que tient la base (`derived facts: this engine's, from
+group 18 on`).
+
+## Les faits dérivés d'un moteur plus ancien
+
+Une base garde les faits que ses règles ont donnés : dans ses runs, et dans son journal à côté des écritures. Une version
+du moteur qui les dérive mal dans un certain cas y laisse donc des faits faux, et une mise à jour seule ne les remet pas
+en ordre. `DIR/derived` dit de quel moteur sont les faits d'une base. Quand ils sont d'un autre, ou que le fichier
+manque, la base est vérifiée d'elle-même : ses faits dérivés sont tous refaits à partir de ce qui est dit (les faits
+écrits), à côté des lectures et des écritures, et comparés à ceux qu'elle tient.
+
+- **Rien à faire, et rien ne s'arrête** : la base sert pendant ce temps, avec les faits qu'elle avait, et un groupe
+  installe la différence d'un coup ; un lecteur voit donc les anciens faits ou les bons, jamais la moitié. Un groupe
+  sans différence n'est pas écrit.
+- **Ce qui était faux est dit** : `Cepheus.notes`, et une ligne du log du serveur, `4 derived facts another version of the
+  engine had written wrongly were corrected at group 22`.
+- **Une seule fois** : les ouvertures suivantes trouvent le fichier. Cela coûte ce que coûte la définition de toutes les
+  règles, et sa mémoire.
+- **Dans un cluster**, le serveur qui prend les écritures le fait, et les autres reçoivent le groupe. Une replica promue,
+  ou un follower qui devient le leader, vérifie une fois de plus.
+- **Un programme** qui ouvre une base et la ferme aussitôt l'attend dans son premier `Cepheus.close`. Un serveur qui
+  s'arrête n'attend pas, et recommence à son démarrage suivant.
+- **Refusé** : quand les règles refusent ce qui est dit (une contrainte enfreinte, deux valeurs d'une propriété à une
+  valeur, un plugin qui manque), les faits restent tels quels, et une note le dit à chaque ouverture.
+
+```sh
+cepheus derive DIR --check     # exit status 0: every derived fact is right; 1: some are not; 2: refused
+cepheus derive DIR             # corrects them, in one group
+```
+
+Les deux marchent sur une base qu'aucun serveur ne tient. Un moteur plus ancien ouvre une telle base comme il l'a
+toujours fait, et ne sait rien du fichier ; ce qu'il écrit est vu par l'ouverture suivante de celui-ci, au groupe où il
+l'a fermée, et vérifié. Un cas n'est pas vu : un serveur ou un programme de ce moteur mort en route, puis un moteur plus
+ancien qui a ouvert la base et qui est mort aussi. Après cela, lancez `cepheus derive DIR`.
 
 ## La mémoire
 
@@ -563,6 +602,7 @@ les mesures : [RDF et ontologies](rdf.md).
 | `dune build`, `dune test` | compile ; lance les tests unitaires et les tests de propriétés, l'énumération exhaustive, 200 seeds de la simulation, et chaque exemple de la documentation | [tester](testing.md) |
 | `tools/test.sh` | chaque test dans la build de release, les lents aussi : `CEPHEUS_TMP` (le répertoire de travail), `SEEDS` (300), `KILLS` (20), `BANK_SECONDS` (2), `SEAT_KILLS` (20), `SERVER_SEEDS` (200), `SERVER_KILLS` (20) | [tester](testing.md) |
 | `tools/tlc.sh` | vérifie par model checking `spec/Journal.tla`, `spec/Merge.tla` et `spec/Seats.tla` avec TLC, et vérifie que la vente naïve brise un invariant ; `TLA2TOOLS` nomme `tla2tools.jar` | tester |
+| `cepheus derive DIR [--check]` | refait les faits dérivés à partir de ce qui est dit, et les corrige | [plus haut](#les-faits-dérivés-dun-moteur-plus-ancien) |
 | `cepheus` (`bin/main.exe`) | le serveur et ses commandes : `serve`, `stop`, `status`, `token add/list/remove`, `cluster init/cert`, `db add/drop/list` | [serveur](server.md#les-commandes) |
 | `sbench.exe` | les benchmarks du serveur : `ping`, `get`, `clients`, `write`, `q`, `hs`, `check` | serveur |
 | `bench/transfer.sh` | `cepheus import` et `export` à côté du `COPY` de PostgreSQL et du `.import` de SQLite | [import et export](#mémoire-et-vitesse) |

@@ -1797,6 +1797,10 @@ type view = {
       (* the database's thing numbers may pass 2^31 - 1 (Schema.last_wide): its runs are written in format 12
          (Snapshot), its meta file says so (Engine). A narrow view whose next number passes 2^31 - 1 becomes wide
          ([widened]): the switch of the database's two states, made once, as F1's schema changes (Rae et al. 2013) *)
+  part : int;
+      (* 0: a database's view, or a fork of one; 1: a view without some things (Without), and what is written on it: the
+         rules refuse nothing there for a second value of a one-valued property; 2: such a view, some value a rule gives
+         left out (Reason) *)
 }
 
 let new_chunks c0 = { c0; arr = [||]; count = c0 }
@@ -1810,7 +1814,7 @@ let of_runs ?(schema = Schema.initial) ?(wide = false) ~group ~next_e runs =
   let wide = wide || next_e - 1 > Schema.last_thing || Array.exists (fun r -> r.a.wide) runs in
   { runs; delta = empty_delta; touched = tbits (); ftouched = tbits_empty ();
     dict = { chunks = new_chunks c0; dcount = c0; smap = SM.empty; extra = IM.empty; dnext = c0; dbytes = 0 };
-    schema; group; next_e; writer = true; erased = false; wide }
+    schema; group; next_e; writer = true; erased = false; wide; part = 0 }
 
 let empty () = of_runs ~group:0 ~next_e:Schema.first_thing [||]
 
@@ -1886,7 +1890,7 @@ let tbits_next t e =
 
 (* [dst] gets every number of [src] *)
 let tbits_union dst src =
-  let b = grown dst.lo ((8 * Bytes.length src.lo) - 1) in
+  let b = if Bytes.length src.lo = 0 then dst.lo else grown dst.lo ((8 * Bytes.length src.lo) - 1) in
   for i = 0 to Bytes.length src.lo - 1 do
     Bytes.unsafe_set b i (Char.unsafe_chr (Char.code (Bytes.unsafe_get b i) lor Char.code (Bytes.unsafe_get src.lo i)))
   done;

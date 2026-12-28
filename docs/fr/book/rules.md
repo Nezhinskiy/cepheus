@@ -553,14 +553,32 @@ vars 3; where [?0 18 ?1] [?2 ?1 ?3]; give [?2 19 ?0]        (a variable property
 Une règle s'écrit donc dans un groupe comme n'importe quel fait, le journal garde chacune de ses versions, et un fork la
 reçoit avec le reste. `define db rules` trouve chaque règle par son nom et écrit, en un seul groupe, les nouvelles
 règles et celles qui ont changé ; `undefine db names` retire des règles. Un groupe qui définit une règle dérive ce que
-la règle donne sur toute la base ; un groupe qui retire une règle retire ce qu'elle seule dérivait (par B/F : chaque
-fait que donnait la règle est vérifié pour une autre preuve), les deux dans les limites du budget d'un changement,
-dans ce groupe : un changement de règle prend effet à un seul numéro de groupe, chaque vue d'avant lui étant la
+la règle donne sur toute la base ; un groupe qui retire une règle dérive de nouveau les faits des propriétés qui
+dépendent de ce qu'elle donnait ([plus bas](#ce-qui-est-dérivé-de-nouveau)), les deux dans les limites du budget d'un
+changement, dans ce groupe : un changement de règle prend effet à un seul numéro de groupe, chaque vue d'avant lui étant la
 materialisation (l'ensemble des faits dérivés tenus par la base) sous les anciennes règles, chaque vue à partir de lui
 sous les nouvelles (G19). Dans une base sur le disque, le changement est calculé à côté du writer et installé comme ce
-groupe ([section suivante](#les-changements-des-règles-en-arrière-plan)). Les faits que donnait une règle retirée sont
-cherchés dans la vue d'avant le groupe : un groupe peut donc retirer ensemble une règle et les faits qu'elle lisait ;
-quand il retire la dernière règle, tous les faits dérivés partent.
+groupe ([section suivante](#les-changements-des-règles-en-arrière-plan)).
+
+### Ce qui est dérivé de nouveau
+
+Après chaque groupe, les faits dérivés sont le plus petit modèle (least model) de ce qui est dit et des règles, et rien
+d'autre. Un groupe qui ajoute des faits, ou qui en retire, s'y tient par différences : l'évaluation semi-naive, et la
+recherche d'une autre preuve de chaque fait qui a pu en perdre une (B/F). Une telle recherche se fie aux faits qu'elle ne
+regarde pas, ce qui ne tient que tant que les règles et les classes de choses égales restent. Deux événements prennent
+donc un autre chemin :
+
+- **une règle retirée ou changée** (seule, ou dans un groupe avec des faits et d'autres règles) ;
+- **une classe de choses égales qui peut se défaire** : une retraction qui prend un fait sur lequel reposait une égalité.
+
+Alors les propriétés qui dépendent, par les anciennes règles ou les nouvelles, de ce qui a changé perdent tous leurs faits
+dérivés, et les règles qui les donnent tournent sur ce qui reste, comme des règles qu'on vient de définir ; avec
+l'égalité dans les règles, ce sont toutes les propriétés que donnent les règles. Aucun fait dérivé n'est là au départ,
+donc aucun n'est là à la fin sans preuve : c'est DRed [Gupta 1993] (enlever tout ce qui a pu perdre sa preuve, puis
+dériver de nouveau) où tout ce qui peut être touché est enlevé. Cela coûte ce que coûte la définition de ces règles, et,
+dans une base sur le disque, tourne à côté du writer. Seules les différences sont dans le groupe : le journal, les
+replicas et les watches voient ce qui a changé et rien de plus. `test/model.ml` vérifie chaque groupe, et des vues, face
+à un évaluateur qui ne partage aucun code avec le moteur.
 
 ## Les changements des règles en arrière-plan
 

@@ -1191,7 +1191,7 @@ let () =
   (* the runs' pages of the merged views in a small cache, as the other tests have them *)
   Pages.set_capacity (32 lsl 20);
   mixed_sequences ();
-  if Sys.getenv_opt "RULES_MIXED" <> None then (C.finish "reasoning, mixed groups"; exit 0);
+  if Sys.getenv_opt "RULES_MIXED" <> None then C.finish "reasoning, mixed groups";
   section "G17, G18, G20: random rules and writes on forks, against the least model from scratch";
   let seeds = match Sys.getenv_opt "RULES_SEEDS" with Some s -> int_of_string s | None -> 60 in
   random_sequences ~seeds ~groups:60 ~merges:false ();
